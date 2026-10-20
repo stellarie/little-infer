@@ -1,0 +1,8 @@
+research/
+data/raw/
+data/tokens/
+*.parquet
+*.bin
+.venv*/
+__pycache__/
+probe/results/raw/
