@@ -6,6 +6,9 @@ the assistant spans:
     data/tokens/chat/train_ids.bin  train_mask.bin  val_ids.bin  val_mask.bin
     data/tokens/chat/meta.json
 
+Under ``LITTLE_CORPUS=name`` the files go to ``data/tokens/name/chat/`` and the
+chat tokenizer is ``tokenizer/name/tokenizer-chat.json``.
+
 Sources are smol-smoltalk, everyday-conversations-llama3.1-2k, no_robots, and
 databricks-dolly-15k. All four are ungated. The data stays local. The trainer
 permutes rows itself, so each dataset lands in the chat set in proportion to the
@@ -16,6 +19,7 @@ conversations it keeps and no file-order mix is needed.
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -28,8 +32,18 @@ import pyarrow.parquet as pq  # noqa: E402
 import chatformat as fmt  # noqa: E402
 
 DATA = Path(__file__).resolve().parent
+
+
+def _data_common():
+    """data/common.py by path, because ``common`` here is train/common.py."""
+    spec = importlib.util.spec_from_file_location("data_common", DATA / "common.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 RAW = DATA / "raw" / "chat"
-OUT = DATA / "tokens" / "chat"
+OUT = _data_common().TOKENS / "chat"
 CTX = 512
 BUDGET = 480
 SEED = 20261021

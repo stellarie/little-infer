@@ -4,12 +4,20 @@ The teacher is Momo through a llama.cpp OpenAI-compatible endpoint. Requests
 send ``chat_template_kwargs.enable_thinking = false``, so no reasoning text is
 requested.
 
+An R1 teacher ignores that switch and always writes ``<think>...</think>`` before
+the answer. ``strip_think`` removes the block before the filters run. The answer
+row keeps the teacher text under ``raw``, so a filter change can rerun without
+new requests. For an R1 teacher pass ``--max-tokens 1024``, and start the server
+with ``--reasoning-format none`` so the think text stays in ``content``. A server
+that returns ``reasoning_content`` apart is joined back into one ``raw`` string.
+
 Every result is appended to the answers file as soon as it arrives, one JSON
 line per prompt. A crash loses at most the request in flight. A restart reads
 the file and requests only the prompts whose id is not in it yet.
 
 The answer filter drops an answer for the first reason that applies:
 
+    think      a think block that never closes (the reply ran out of tokens)
     empty      no text
     long       more than 80 words
     backtick   contains a backtick
@@ -28,7 +36,8 @@ drop counts are reproducible and a restart does not pay for them twice.
     uv run --project data python data/distill_gen.py --limit 200
 
 ``--fake`` replaces the network with canned answers. It is for tests and for a
-pipeline check with the GPU resting.
+pipeline check with the GPU resting. ``--fake-answer TEXT`` replaces the canned
+answers with the given text; repeat it for more than one.
 """
 import argparse
 import json
@@ -63,6 +72,8 @@ WEB_CLAIM_RE = re.compile(
     r"use a computer|use the internet|find out online|look online)\b",
     re.IGNORECASE)
 REFUSALS = ("i can't", "i cannot", "as an ai")
+THINK_OPEN = "<think>"
+THINK_CLOSE = "</think>"
 
 DEFAULT_FAKE = (
     "The sky is blue because sunlight is scattered by the air.",
@@ -98,13 +109,43 @@ def strip_web_claim(text: str, min_words: int = 6):
     return out, changed, dropped
 
 
+def strip_think(text: str):
+    """Remove one leading think block. Returns ``(text, closed)``.
+
+    Leading whitespace goes first. ``closed`` is True when the block ends or when
+    the text has none. A block that opens and never closes returns ``("", False)``,
+    because the reply stopped inside the reasoning and holds no answer.
+    """
+    body = (text or "").lstrip()
+    if not body.startswith(THINK_OPEN):
+        return body, True
+    end = body.find(THINK_CLOSE)
+    if end < 0:
+        return "", False
+    return body[end + len(THINK_CLOSE):].lstrip(), True
+
+
+def review_answer(raw: str):
+    """Return ``(answer, reason)`` for one teacher reply: the answer is the reply
+    without its think block, and the reason is None when the answer is kept."""
+    answer, _ = strip_think(raw)
+    return answer, filter_answer(raw)
+
+
 def is_refusal(text: str) -> bool:
     low = text.strip().lower().replace("\u2019", "'")
     return low.startswith(REFUSALS)
 
 
 def filter_answer(text: str):
-    """Return None to keep the answer, or the reason to drop it."""
+    """Return None to keep the answer, or the reason to drop it.
+
+    The text may still hold a leading think block. A block that never closes, or
+    a think tag left after the block, gives the reason ``think``.
+    """
+    text, closed = strip_think(text)
+    if not closed or THINK_OPEN in text or THINK_CLOSE in text:
+        return "think"
     if not text or not text.strip():
         return "empty"
     if len(text.split()) > MAX_WORDS:
@@ -150,7 +191,12 @@ class FakeTeacher:
 
 
 class HttpTeacher:
-    """One chat completion per prompt against the llama.cpp server."""
+    """One chat completion per prompt against the llama.cpp server.
+
+    ``complete`` returns the teacher text under ``answer``, think block included.
+    A reply with ``reasoning_content`` apart is joined into one think block. An
+    empty ``content`` leaves the block open, so the filter reports ``think``.
+    """
 
     def __init__(self, base_url: str = DEFAULT_BASE_URL, model: str = DEFAULT_MODEL,
                  temperature: float = 0.3, max_tokens: int = 96,
@@ -192,7 +238,14 @@ class HttpTeacher:
                 time.sleep(2.0 * (attempt + 1))
         latency = time.perf_counter() - t0
         message = payload["choices"][0]["message"]
-        answer = (message.get("content") or "").strip()
+        content = (message.get("content") or "").strip()
+        reasoning = (message.get("reasoning_content") or "").strip()
+        if not reasoning:
+            answer = content
+        elif content:
+            answer = f"{THINK_OPEN}{reasoning}{THINK_CLOSE}{content}"
+        else:
+            answer = f"{THINK_OPEN}{reasoning}"
         usage = payload.get("usage") or {}
         return {"answer": answer, "completion_tokens": usage.get("completion_tokens"),
                 "latency_s": latency}
@@ -276,12 +329,13 @@ def generate(prompts, answers_path, teacher, limit=None, log=None, log_every=25,
             for idx, (p, result) in enumerate(zip(wave, results)):
                 if result is None:
                     continue
-                reason = filter_answer(result["answer"])
+                answer, reason = review_answer(result["answer"])
                 append_jsonl(answers_path, {
                     "id": p["id"],
                     "source": p.get("source"),
                     "prompt": p["prompt"],
-                    "answer": result["answer"],
+                    "answer": answer,
+                    "raw": result["answer"],
                     "kept": reason is None,
                     "reason": reason,
                     "completion_tokens": result.get("completion_tokens"),
@@ -343,7 +397,7 @@ def generate(prompts, answers_path, teacher, limit=None, log=None, log_every=25,
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--prompts", type=Path, default=PROMPTS)
-    ap.add_argument("--answers", type=Path, default=ANSWERS)
+    ap.add_argument("--answers", "--out", type=Path, default=ANSWERS)
     ap.add_argument("--base-url", default=DEFAULT_BASE_URL)
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--limit", type=int, default=0,
@@ -362,6 +416,8 @@ def main():
     ap.add_argument("--pause-min", type=float, default=5.0, help="rest length")
     ap.add_argument("--fake", action="store_true",
                     help="use canned answers instead of the network")
+    ap.add_argument("--fake-answer", action="append", default=[],
+                    help="with --fake, answer with this text; repeat for more")
     args = ap.parse_args()
 
     prompts = read_jsonl(args.prompts)
@@ -372,7 +428,7 @@ def main():
         sys.exit(f"{len(missing)} prompt rows have no id or no prompt text")
 
     if args.fake:
-        teacher = FakeTeacher()
+        teacher = FakeTeacher(args.fake_answer or None)
         print(f"teacher: fake, {len(teacher.answers)} canned answers", flush=True)
     else:
         teacher = HttpTeacher(args.base_url, args.model, args.temperature,

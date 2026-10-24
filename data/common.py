@@ -23,6 +23,7 @@ ROOT = DATA.parent
 RAW = DATA / "raw"
 TOKENS = DATA / "tokens" / CORPUS
 TOKENIZER_JSON = ROOT / "tokenizer" / CORPUS / "tokenizer.json"
+TOKENIZER_CHAT_JSON = TOKENIZER_JSON.parent / "tokenizer-chat.json"
 REPO = "littlelearner/LittleCurriculum"
 VOCAB_SIZE = 8192
 SPECIALS = ["<|bos|>", "<|eos|>", "<|pad|>"]

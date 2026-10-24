@@ -23,6 +23,9 @@ questions fill at least 80 percent of any run while the questions last.
 
     uv run --project data python data/distill_prompts.py
 
+The chat tokenizer is ``tokenizer/tokenizer-chat.json``, or
+``tokenizer/name/tokenizer-chat.json`` under ``LITTLE_CORPUS=name``.
+
 ``chat_prep`` is imported inside ``iter_chat_prompts`` because it pulls in
 ``train/chatformat.py``, which imports a module named ``common``. Under pytest
 that name is ``data/common.py``, so the import must stay out of module load.
@@ -36,10 +39,11 @@ import sys
 import time
 from pathlib import Path
 
+from common import TOKENIZER_CHAT_JSON
+
 DATA = Path(__file__).resolve().parent
 SEED_TXT = DATA / "distill_seed.txt"
 OUT = DATA / "raw" / "distill" / "prompts.jsonl"
-TOKENIZER_CHAT_JSON = DATA.parent / "tokenizer" / "tokenizer-chat.json"
 MAX_TOKENS = 64
 MAX_TOKENS_CHAT = 32
 QUESTION_SHARE = 0.8

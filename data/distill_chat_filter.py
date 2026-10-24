@@ -11,6 +11,9 @@ no token is re-encoded and the rows keep their exact bytes.
 
     uv run --project data python data/distill_chat_filter.py --limit 2000
     uv run --project data python data/distill_chat_filter.py
+
+Under ``LITTLE_CORPUS=name`` the chat set, the output, and the tokenizer move to
+``data/tokens/name/`` and ``tokenizer/name/``.
 """
 import argparse
 import json
@@ -24,10 +27,11 @@ DATA = Path(__file__).resolve().parent
 sys.path.insert(0, str(DATA))
 
 import distill_prompts as dp  # noqa: E402
+from common import TOKENIZER_CHAT_JSON, TOKENS  # noqa: E402
 
-CHAT = DATA / "tokens" / "chat"
-OUT = DATA / "tokens" / "distill" / "chat_keep.npy"
-TOKENIZER_CHAT = DATA.parent / "tokenizer" / "tokenizer-chat.json"
+CHAT = TOKENS / "chat"
+OUT = TOKENS / "distill" / "chat_keep.npy"
+TOKENIZER_CHAT = TOKENIZER_CHAT_JSON
 CTX = 512
 
 

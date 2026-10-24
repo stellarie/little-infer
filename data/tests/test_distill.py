@@ -2,6 +2,7 @@
 
 The tests use a fake tokenizer and a fake teacher. No test opens a socket.
 """
+import io
 import json
 import subprocess
 import sys
@@ -499,3 +500,122 @@ def test_launch_requires_a_momo_directory(monkeypatch):
                        capture_output=True, text=True)
     assert r.returncode != 0
     assert "--momo-dir" in r.stderr
+
+
+R1_REPLY = ("<think>\nThe user asks about the sky. Light scatters in air.\n</think>\n\n"
+            "The sky looks blue because air scatters blue light.")
+
+
+def test_strip_think_removes_one_leading_block_and_keeps_the_answer():
+    assert gen.strip_think(R1_REPLY) == (
+        "The sky looks blue because air scatters blue light.", True)
+    assert gen.strip_think("  \n<think>a</think>Four.") == ("Four.", True)
+    assert gen.strip_think("<think></think>Four.") == ("Four.", True)
+
+
+def test_strip_think_keeps_text_without_a_block():
+    assert gen.strip_think("A cow says moo.") == ("A cow says moo.", True)
+    assert gen.strip_think("   A cow says moo.") == ("A cow says moo.", True)
+    assert gen.strip_think("") == ("", True)
+    assert gen.strip_think("Say <think> to start.") == ("Say <think> to start.", True)
+
+
+def test_strip_think_reports_a_block_that_never_closes():
+    assert gen.strip_think("<think>\nI wonder about the sky and") == ("", False)
+    assert gen.strip_think("  <think>") == ("", False)
+
+
+def test_strip_think_removes_only_the_first_block():
+    text = "<think>a</think>Four.<think>b</think>"
+    assert gen.strip_think(text) == ("Four.<think>b</think>", True)
+    assert gen.filter_answer(text) == "think"
+
+
+def test_unclosed_think_block_is_rejected_with_reason_think():
+    assert gen.filter_answer("<think>\nI wonder about the sky and") == "think"
+    assert gen.filter_answer("A cow says moo.</think>") == "think"
+    assert gen.filter_answer(R1_REPLY) is None
+    assert gen.filter_answer("<think>a</think>") == "empty"
+    assert gen.review_answer("<think>still thinking") == ("", "think")
+
+
+def test_generate_strips_think_and_keeps_the_raw_reply(tmp_path):
+    rows = [{"id": "p0", "source": "seed", "prompt": "What color is the sky?"}]
+    answers = tmp_path / "answers.jsonl"
+    counts = gen.generate(rows, answers, gen.FakeTeacher([R1_REPLY]))
+    assert counts["kept"] == 1 and counts["dropped"] == 0
+    row = gen.read_jsonl(answers)[0]
+    assert row["kept"] is True and row["reason"] is None
+    assert "<think>" not in row["answer"] and "</think>" not in row["answer"]
+    assert row["answer"] == "The sky looks blue because air scatters blue light."
+    assert row["raw"] == R1_REPLY
+
+
+def test_generate_rejects_an_unclosed_think_reply_with_reason_think(tmp_path):
+    rows = [{"id": "p0", "prompt": "q"}, {"id": "p1", "prompt": "q2"}]
+    answers = tmp_path / "answers.jsonl"
+    cut = "<think>\nLet me think about this for a long time and"
+    counts = gen.generate(rows, answers, gen.FakeTeacher([cut, R1_REPLY]))
+    assert counts["kept"] == 1 and counts["by_reason"] == {"think": 1}
+    first, second = gen.read_jsonl(answers)
+    assert first["kept"] is False and first["reason"] == "think"
+    assert first["answer"] == "" and first["raw"] == cut
+    assert second["kept"] is True
+
+
+def test_kept_r1_answer_reaches_the_token_rows_without_think_text():
+    rows = [{"id": "p0", "prompt": "What color is the sky?"}]
+    answer, reason = gen.review_answer(R1_REPLY)
+    answers = [{"id": "p0", "kept": reason is None, "answer": answer, "raw": R1_REPLY}]
+    pairs, _ = tokmod.kept_pairs(rows, answers)
+    assert [p["answer"] for p in pairs] == [answer]
+    assert "think" not in pairs[0]["answer"]
+
+
+def test_cli_fake_answer_with_an_r1_reply_writes_a_kept_row(tmp_path):
+    prompts_file = tmp_path / "prompts.jsonl"
+    prompts_file.write_text(
+        json.dumps({"id": "p0", "source": "seed", "prompt": "question"}) + "\n",
+        encoding="utf-8")
+    answers_file = tmp_path / "answers.jsonl"
+    cmd = [sys.executable, str(DATA / "distill_gen.py"), "--fake",
+           "--fake-answer", R1_REPLY, "--prompts", str(prompts_file),
+           "--out", str(answers_file)]
+    run = subprocess.run(cmd, capture_output=True, text=True, cwd=str(DATA.parent))
+    assert run.returncode == 0, run.stdout + run.stderr
+    row = gen.read_jsonl(answers_file)[0]
+    assert row["kept"] is True and "<think>" not in row["answer"]
+    assert row["raw"] == R1_REPLY
+
+
+class FakeResponse(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def http_complete(monkeypatch, message):
+    payload = {"choices": [{"message": message}], "usage": {"completion_tokens": 7}}
+    monkeypatch.setattr(
+        gen.urllib.request, "urlopen",
+        lambda req, timeout=None: FakeResponse(json.dumps(payload).encode("utf-8")))
+    return gen.HttpTeacher(retries=0).complete("What color is the sky?")["answer"]
+
+
+def test_http_teacher_keeps_think_text_that_stays_in_content(monkeypatch):
+    assert http_complete(monkeypatch, {"content": R1_REPLY}) == R1_REPLY
+
+
+def test_http_teacher_joins_reasoning_content_and_content(monkeypatch):
+    raw = http_complete(monkeypatch, {"reasoning_content": "\nLight scatters.\n",
+                                      "content": "\n\nBlue light scatters."})
+    assert raw == "<think>Light scatters.</think>Blue light scatters."
+    assert gen.review_answer(raw) == ("Blue light scatters.", None)
+
+
+def test_http_teacher_leaves_the_block_open_when_content_is_empty(monkeypatch):
+    raw = http_complete(monkeypatch, {"reasoning_content": "Light scat", "content": ""})
+    assert raw == "<think>Light scat"
+    assert gen.review_answer(raw) == ("", "think")

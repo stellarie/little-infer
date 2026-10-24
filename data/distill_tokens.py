@@ -11,6 +11,9 @@ the assistant text and its ``<|end|>``:
     data/tokens/distill/train_ids.bin  train_mask.bin  val_ids.bin  val_mask.bin
     data/tokens/distill/meta.json
 
+Under ``LITTLE_CORPUS=name`` the files go to ``data/tokens/name/distill/`` and the
+chat tokenizer is ``tokenizer/name/tokenizer-chat.json``.
+
 The validation split is 2 percent of the rows, chosen by a stable hash of the
 prompt id, so a rerun after more prompts are answered keeps every old row in the
 same split.
@@ -32,16 +35,18 @@ TRAIN = DATA.parent / "train"
 
 import numpy as np  # noqa: E402
 
+from common import TOKENIZER_CHAT_JSON, TOKENS  # noqa: E402
 from distill_gen import MAX_NON_ASCII, MAX_WORDS, SYSTEM, strip_web_claim  # noqa: E402
-from distill_prompts import TOKENIZER_CHAT_JSON, load_tokenizer  # noqa: E402
+from distill_prompts import load_tokenizer  # noqa: E402
 
 PROMPTS = DATA / "raw" / "distill" / "prompts.jsonl"
 ANSWERS = DATA / "raw" / "distill" / "answers.jsonl"
-OUT = DATA / "tokens" / "distill"
+OUT = TOKENS / "distill"
 CTX = 512
 VAL_FRAC = 0.02
 FILTERS = ["drop an empty answer", f"drop an answer over {MAX_WORDS} words",
            "drop an answer with a backtick, #, a list marker at a line start, or a URL",
+           "drop an answer with a think block that never closes",
            "drop an answer that starts with a refusal",
            "drop an answer that names Momo, an imouto, Onii-chan, or a persona",
            "drop an answer with a kaomoji, a decorative symbol, or a tilde",
