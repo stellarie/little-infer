@@ -1,0 +1,200 @@
+{"id": "basic-001", "kind": "color", "prompt": "What color is a ripe lime?", "reference": "Green.", "accept": []}
+{"id": "basic-002", "kind": "color", "prompt": "What color is a cherry?", "reference": "Red.", "accept": []}
+{"id": "basic-003", "kind": "color", "prompt": "What color is a goldfish?", "reference": "Orange.", "accept": ["orange"]}
+{"id": "basic-004", "kind": "color", "prompt": "What color is a stop sign?", "reference": "Red.", "accept": []}
+{"id": "basic-005", "kind": "color", "prompt": "What color is a ripe eggplant?", "reference": "Purple.", "accept": []}
+{"id": "basic-006", "kind": "color", "prompt": "What color is the outside of a coconut?", "reference": "Brown.", "accept": []}
+{"id": "basic-007", "kind": "color", "prompt": "What color is a robin's egg?", "reference": "Blue.", "accept": []}
+{"id": "basic-008", "kind": "color", "prompt": "What color are a sunflower's petals?", "reference": "Yellow.", "accept": []}
+{"id": "basic-009", "kind": "color", "prompt": "What color is a pine tree in winter?", "reference": "Green.", "accept": []}
+{"id": "basic-010", "kind": "color", "prompt": "What color is a fire hydrant usually?", "reference": "Red.", "accept": ["red", "yellow"]}
+{"id": "basic-011", "kind": "color", "prompt": "What color is a school crossing sign?", "reference": "Yellow.", "accept": ["yellow", "yellow-green", "green"]}
+{"id": "basic-012", "kind": "color", "prompt": "What color is a ripe raspberry?", "reference": "Red.", "accept": []}
+{"id": "basic-013", "kind": "color", "prompt": "What color is a cloud on a sunny day?", "reference": "White.", "accept": []}
+{"id": "basic-014", "kind": "color", "prompt": "What color is the moon at night?", "reference": "White or pale yellow.", "accept": ["white", "pale yellow", "yellow"]}
+{"id": "basic-015", "kind": "color", "prompt": "What color is a tangerine?", "reference": "Orange.", "accept": []}
+{"id": "basic-016", "kind": "color", "prompt": "What color is the inside of a cucumber?", "reference": "Pale green.", "accept": ["pale green", "light green", "green"]}
+{"id": "basic-017", "kind": "color", "prompt": "What color are a daisy's petals?", "reference": "White.", "accept": []}
+{"id": "basic-018", "kind": "color", "prompt": "What color is a rose's stem?", "reference": "Green.", "accept": []}
+{"id": "basic-019", "kind": "color", "prompt": "What color is a ripe tomato?", "reference": "Red.", "accept": []}
+{"id": "basic-020", "kind": "color", "prompt": "What color is a snowball?", "reference": "White.", "accept": []}
+{"id": "basic-021", "kind": "animal", "prompt": "What sound does a turkey make?", "reference": "Gobble.", "accept": []}
+{"id": "basic-022", "kind": "animal", "prompt": "What sound does a mouse make?", "reference": "Squeak.", "accept": []}
+{"id": "basic-023", "kind": "animal", "prompt": "What sound does an owl make?", "reference": "Hoot.", "accept": ["hoot", "hoo", "whoo"]}
+{"id": "basic-024", "kind": "animal", "prompt": "What sound does a lion make?", "reference": "Roar.", "accept": []}
+{"id": "basic-025", "kind": "animal", "prompt": "How many legs does an ant have?", "reference": "Six.", "accept": []}
+{"id": "basic-026", "kind": "animal", "prompt": "How many legs does a duck have?", "reference": "Two.", "accept": []}
+{"id": "basic-027", "kind": "animal", "prompt": "How many legs does a horse have?", "reference": "Four.", "accept": []}
+{"id": "basic-028", "kind": "animal", "prompt": "What is a baby horse called?", "reference": "A foal.", "accept": []}
+{"id": "basic-029", "kind": "animal", "prompt": "What is a baby goat called?", "reference": "A kid.", "accept": []}
+{"id": "basic-030", "kind": "animal", "prompt": "What is a baby pig called?", "reference": "A piglet.", "accept": []}
+{"id": "basic-031", "kind": "animal", "prompt": "What do monkeys like to eat?", "reference": "Fruit, such as bananas.", "accept": ["fruit", "bananas", "banana", "nuts", "leaves", "insects", "seeds"]}
+{"id": "basic-032", "kind": "animal", "prompt": "Where do rabbits live?", "reference": "In burrows.", "accept": ["burrows", "burrow", "warrens", "underground", "holes"]}
+{"id": "basic-033", "kind": "animal", "prompt": "Where do bees live?", "reference": "In hives.", "accept": ["hives", "hive", "beehives", "beehive"]}
+{"id": "basic-034", "kind": "animal", "prompt": "Where do birds build their nests?", "reference": "In trees or bushes.", "accept": ["trees", "bushes", "hedges", "buildings", "cliffs"]}
+{"id": "basic-035", "kind": "animal", "prompt": "Which animal has black and white stripes?", "reference": "A zebra.", "accept": []}
+{"id": "basic-036", "kind": "animal", "prompt": "Which animal has a shell and moves slowly?", "reference": "A turtle or a snail.", "accept": ["turtle", "snail", "tortoise"]}
+{"id": "basic-037", "kind": "animal", "prompt": "Which animal can change color to hide?", "reference": "A chameleon.", "accept": []}
+{"id": "basic-038", "kind": "animal", "prompt": "What do spiders make?", "reference": "Webs.", "accept": ["webs", "web"]}
+{"id": "basic-039", "kind": "animal", "prompt": "What do cows drink?", "reference": "Water.", "accept": []}
+{"id": "basic-040", "kind": "animal", "prompt": "What is a baby frog called?", "reference": "A tadpole.", "accept": []}
+{"id": "basic-041", "kind": "math", "prompt": "What is 4 plus 5?", "reference": "9.", "accept": ["nine"]}
+{"id": "basic-042", "kind": "math", "prompt": "What is 3 plus 6?", "reference": "9.", "accept": ["nine"]}
+{"id": "basic-043", "kind": "math", "prompt": "What is 6 plus 6?", "reference": "12.", "accept": ["twelve"]}
+{"id": "basic-044", "kind": "math", "prompt": "What is 7 plus 2?", "reference": "9.", "accept": ["nine"]}
+{"id": "basic-045", "kind": "math", "prompt": "What is 8 plus 8?", "reference": "16.", "accept": ["sixteen"]}
+{"id": "basic-046", "kind": "math", "prompt": "What is 11 plus 4?", "reference": "15.", "accept": ["fifteen"]}
+{"id": "basic-047", "kind": "math", "prompt": "What is 13 minus 4?", "reference": "9.", "accept": ["nine"]}
+{"id": "basic-048", "kind": "math", "prompt": "What is 12 minus 7?", "reference": "5.", "accept": ["five"]}
+{"id": "basic-049", "kind": "math", "prompt": "What is 16 minus 6?", "reference": "10.", "accept": ["ten"]}
+{"id": "basic-050", "kind": "math", "prompt": "What is 14 minus 9?", "reference": "5.", "accept": ["five"]}
+{"id": "basic-051", "kind": "math", "prompt": "What is 3 times 3?", "reference": "9.", "accept": ["nine"]}
+{"id": "basic-052", "kind": "math", "prompt": "What is 4 times 2?", "reference": "8.", "accept": ["eight"]}
+{"id": "basic-053", "kind": "math", "prompt": "What is 6 times 2?", "reference": "12.", "accept": ["twelve"]}
+{"id": "basic-054", "kind": "math", "prompt": "What is half of 8?", "reference": "4.", "accept": ["four"]}
+{"id": "basic-055", "kind": "math", "prompt": "What is half of 12?", "reference": "6.", "accept": ["six"]}
+{"id": "basic-056", "kind": "math", "prompt": "What is half of 18?", "reference": "9.", "accept": ["nine"]}
+{"id": "basic-057", "kind": "math", "prompt": "Which number is bigger, 6 or 4?", "reference": "6.", "accept": ["six"]}
+{"id": "basic-058", "kind": "math", "prompt": "Which number is smaller, 5 or 2?", "reference": "2.", "accept": ["two"]}
+{"id": "basic-059", "kind": "math", "prompt": "What number comes after 12?", "reference": "13.", "accept": ["thirteen"]}
+{"id": "basic-060", "kind": "math", "prompt": "What number comes before 20?", "reference": "19.", "accept": ["nineteen"]}
+{"id": "basic-061", "kind": "general", "prompt": "How many legs does a table have?", "reference": "Four.", "accept": []}
+{"id": "basic-062", "kind": "general", "prompt": "How many wheels does a wagon have?", "reference": "Four.", "accept": []}
+{"id": "basic-063", "kind": "math", "prompt": "How many sides does a rectangle have?", "reference": "Four.", "accept": []}
+{"id": "basic-064", "kind": "math", "prompt": "How many corners does a triangle have?", "reference": "Three.", "accept": []}
+{"id": "basic-065", "kind": "time", "prompt": "How many days are in a weekend?", "reference": "Two.", "accept": []}
+{"id": "basic-066", "kind": "time", "prompt": "How many minutes are in half an hour?", "reference": "30.", "accept": ["thirty"]}
+{"id": "basic-067", "kind": "time", "prompt": "How many hours are in two days?", "reference": "48.", "accept": ["forty-eight"]}
+{"id": "basic-068", "kind": "time", "prompt": "How many weeks are in a year?", "reference": "52.", "accept": ["fifty-two"]}
+{"id": "basic-069", "kind": "time", "prompt": "How many days are in January?", "reference": "31.", "accept": ["thirty-one"]}
+{"id": "basic-070", "kind": "time", "prompt": "Which month comes after March?", "reference": "April.", "accept": []}
+{"id": "basic-071", "kind": "time", "prompt": "Which month comes before December?", "reference": "November.", "accept": []}
+{"id": "basic-072", "kind": "time", "prompt": "What is the first month of the year?", "reference": "January.", "accept": []}
+{"id": "basic-073", "kind": "time", "prompt": "What is the last month of the year?", "reference": "December.", "accept": []}
+{"id": "basic-074", "kind": "time", "prompt": "Which day comes after Monday?", "reference": "Tuesday.", "accept": []}
+{"id": "basic-075", "kind": "time", "prompt": "Which day comes before Friday?", "reference": "Thursday.", "accept": []}
+{"id": "basic-076", "kind": "time", "prompt": "How many days are in a leap year?", "reference": "366.", "accept": ["three hundred sixty-six"]}
+{"id": "basic-077", "kind": "time", "prompt": "What do we call the time when the sun comes up?", "reference": "Sunrise.", "accept": ["sunrise", "dawn", "sun up"]}
+{"id": "basic-078", "kind": "time", "prompt": "What do we call the time when the sun goes down?", "reference": "Sunset.", "accept": ["sunset", "dusk", "sundown"]}
+{"id": "basic-079", "kind": "time", "prompt": "How many seconds are in two minutes?", "reference": "120.", "accept": ["one hundred twenty"]}
+{"id": "basic-080", "kind": "time", "prompt": "What season comes before winter?", "reference": "Autumn.", "accept": ["autumn", "fall"]}
+{"id": "basic-081", "kind": "weather", "prompt": "What do we call a very strong wind?", "reference": "A storm or a gale.", "accept": ["storm", "gale", "hurricane", "cyclone", "tempest", "squall", "tornado"]}
+{"id": "basic-082", "kind": "weather", "prompt": "What do we use to measure how hot it is?", "reference": "A thermometer.", "accept": []}
+{"id": "basic-083", "kind": "weather", "prompt": "What falls from the sky when the air is very cold?", "reference": "Snow.", "accept": ["snow", "sleet"]}
+{"id": "basic-084", "kind": "weather", "prompt": "What is snow made of?", "reference": "Tiny ice crystals.", "accept": ["ice crystals", "ice", "snowflakes", "frozen water"]}
+{"id": "basic-085", "kind": "weather", "prompt": "Why do puddles dry up in the sun?", "reference": "The water evaporates into the air.", "accept": ["evaporates", "evaporate", "evaporation", "turns into vapor", "dries up"]}
+{"id": "basic-086", "kind": "weather", "prompt": "What do you wear on your feet in the rain?", "reference": "Boots.", "accept": ["boots", "wellies", "wellingtons", "rain boots", "galoshes"]}
+{"id": "basic-087", "kind": "weather", "prompt": "Which season has the most flowers?", "reference": "Spring.", "accept": []}
+{"id": "basic-088", "kind": "weather", "prompt": "What do we call a sunny day with no clouds?", "reference": "A clear day.", "accept": ["clear day", "clear", "cloudless"]}
+{"id": "basic-089", "kind": "weather", "prompt": "What do we call a day when clouds hide the sun?", "reference": "A cloudy day.", "accept": ["cloudy day", "cloudy", "overcast", "grey"]}
+{"id": "basic-090", "kind": "weather", "prompt": "What is dew?", "reference": "Small water drops on grass in the morning.", "accept": ["water drops", "water droplets", "moisture", "droplets"]}
+{"id": "basic-091", "kind": "weather", "prompt": "Why is it dangerous to stand under a tree in a storm?", "reference": "Lightning may hit the tree.", "accept": ["lightning", "a lightning strike", "struck by lightning", "the tree could fall"]}
+{"id": "basic-092", "kind": "weather", "prompt": "What do we call frozen rain?", "reference": "Hail.", "accept": ["hail", "hailstones"]}
+{"id": "basic-093", "kind": "weather", "prompt": "Where does rain come from?", "reference": "From clouds.", "accept": ["clouds", "cloud", "rain clouds"]}
+{"id": "basic-094", "kind": "weather", "prompt": "What happens to water when it freezes?", "reference": "It becomes ice.", "accept": ["ice", "frozen"]}
+{"id": "basic-095", "kind": "weather", "prompt": "What happens to ice when it melts?", "reference": "It becomes water.", "accept": ["water", "melted water"]}
+{"id": "basic-096", "kind": "body", "prompt": "How many teeth does a grown-up usually have?", "reference": "32.", "accept": ["thirty-two"]}
+{"id": "basic-097", "kind": "body", "prompt": "What is the hard white part of your body that helps you stand?", "reference": "Bones.", "accept": ["bones", "bone", "skeleton"]}
+{"id": "basic-098", "kind": "body", "prompt": "What do we use to clap?", "reference": "Hands.", "accept": ["hands", "hand"]}
+{"id": "basic-099", "kind": "body", "prompt": "What do we use to smell a flower?", "reference": "Your nose.", "accept": ["nose"]}
+{"id": "basic-100", "kind": "body", "prompt": "What do we use to hold a pencil?", "reference": "Your fingers and hand.", "accept": ["fingers", "hand", "fingers and hand"]}
+{"id": "basic-101", "kind": "body", "prompt": "What protects your brain?", "reference": "Your skull.", "accept": ["skull", "head", "skull bone"]}
+{"id": "basic-102", "kind": "body", "prompt": "What pumps blood around your body?", "reference": "Your heart.", "accept": ["heart"]}
+{"id": "basic-103", "kind": "body", "prompt": "What should you do when you cough?", "reference": "Cover your mouth.", "accept": ["cover your mouth", "cover your mouth and nose", "cough into your elbow", "cover it"]}
+{"id": "basic-104", "kind": "body", "prompt": "Why should you wash your hands before eating?", "reference": "To remove germs.", "accept": ["germs", "to remove germs", "to kill germs", "to clean them", "to stop germs", "to keep germs away"]}
+{"id": "basic-105", "kind": "body", "prompt": "What do you use to dry your body after a bath?", "reference": "A towel.", "accept": ["towel"]}
+{"id": "basic-106", "kind": "body", "prompt": "What should you do when you have a toothache?", "reference": "See a dentist.", "accept": ["dentist", "see a dentist", "go to the dentist", "visit the dentist", "tell a grown-up"]}
+{"id": "basic-107", "kind": "body", "prompt": "What do we call the doctor who takes care of teeth?", "reference": "A dentist.", "accept": ["dentist"]}
+{"id": "basic-108", "kind": "body", "prompt": "What do you use to brush your teeth?", "reference": "A toothbrush.", "accept": ["toothbrush"]}
+{"id": "basic-109", "kind": "body", "prompt": "Why is drinking water good for you?", "reference": "Your body needs water to stay healthy.", "accept": ["your body needs water", "it keeps you healthy", "it keeps you hydrated", "your body needs it", "to stay healthy"]}
+{"id": "basic-110", "kind": "body", "prompt": "What do your eyes do when it is very bright?", "reference": "They blink or squint.", "accept": ["blink", "squint", "close", "shut"]}
+{"id": "basic-111", "kind": "body", "prompt": "What do you use to listen to music?", "reference": "Your ears.", "accept": ["ears", "ear"]}
+{"id": "basic-112", "kind": "body", "prompt": "What happens to your body when you exercise?", "reference": "It gets warm and your heart beats faster.", "accept": ["it gets warm", "your heart beats faster", "you sweat", "you breathe faster", "you get tired", "you get warm", "your heart beats faster and you get warm"]}
+{"id": "basic-113", "kind": "body", "prompt": "What should you do if you fall and cut your knee?", "reference": "Clean the cut and put a bandage on it.", "accept": ["clean the cut and put a bandage on it", "clean it and put a plaster on it", "wash it and cover it", "put a bandage on it", "put a plaster on it", "clean it"]}
+{"id": "basic-114", "kind": "body", "prompt": "What do you wear to protect your eyes from the sun?", "reference": "Sunglasses.", "accept": ["sunglasses", "sun glasses"]}
+{"id": "basic-115", "kind": "body", "prompt": "How many elbows does a person have?", "reference": "Two.", "accept": []}
+{"id": "basic-116", "kind": "manners", "prompt": "What do you say when you want someone's attention politely?", "reference": "Excuse me.", "accept": ["excuse me", "pardon me", "excuse me please"]}
+{"id": "basic-117", "kind": "manners", "prompt": "What do you say when you leave the table?", "reference": "Excuse me.", "accept": ["excuse me", "may i be excused", "may i leave the table"]}
+{"id": "basic-118", "kind": "manners", "prompt": "What do you say when you meet someone for the first time?", "reference": "Nice to meet you.", "accept": ["nice to meet you", "hello", "hi", "pleased to meet you", "good morning"]}
+{"id": "basic-119", "kind": "manners", "prompt": "What do you say when someone asks how you are?", "reference": "I am fine, thank you.", "accept": ["i am fine", "fine thanks", "i am good", "good thanks", "i am well", "well thank you", "fine thank you", "i'm fine"]}
+{"id": "basic-120", "kind": "manners", "prompt": "What do you say when you step on someone's foot?", "reference": "Sorry.", "accept": ["sorry", "i am sorry", "i'm sorry", "excuse me"]}
+{"id": "basic-121", "kind": "manners", "prompt": "What do you say when a friend gives you a present?", "reference": "Thank you.", "accept": ["thank you", "thanks", "thank you very much"]}
+{"id": "basic-122", "kind": "manners", "prompt": "What do you do when someone is talking to you?", "reference": "Listen to them.", "accept": ["listen", "listen to them", "pay attention", "look at them"]}
+{"id": "basic-123", "kind": "manners", "prompt": "What do you say when you want to borrow something?", "reference": "May I borrow this, please?", "accept": ["may i borrow this", "may i borrow it", "can i borrow this", "please may i borrow it"]}
+{"id": "basic-124", "kind": "manners", "prompt": "What do you do when a door is closed?", "reference": "Knock first.", "accept": ["knock", "knock first", "knock on the door"]}
+{"id": "basic-125", "kind": "manners", "prompt": "What do you do with a book when you finish reading it?", "reference": "Put it back where it belongs.", "accept": ["put it back", "put it back where it belongs", "return it", "put it on the shelf", "put it away"]}
+{"id": "basic-126", "kind": "manners", "prompt": "What do you do with your rubbish?", "reference": "Put it in the bin.", "accept": ["bin", "trash", "trash can", "garbage can", "rubbish bin"]}
+{"id": "basic-127", "kind": "manners", "prompt": "Why should you wait for your turn?", "reference": "So everyone gets a turn and it is fair.", "accept": ["it is fair", "so everyone gets a turn", "to be fair", "everyone gets a turn", "so everyone has a turn"]}
+{"id": "basic-128", "kind": "manners", "prompt": "What do you say to your teacher in the morning?", "reference": "Good morning.", "accept": ["good morning", "hello"]}
+{"id": "basic-129", "kind": "manners", "prompt": "What do you do when you see someone drop their books?", "reference": "Help pick them up.", "accept": ["help pick them up", "pick them up", "help them"]}
+{"id": "basic-130", "kind": "manners", "prompt": "What is a good thing to do when a new child joins your class?", "reference": "Say hello and play with them.", "accept": ["say hello", "play with them", "be friendly", "welcome them", "show them around", "say hello and play with them", "talk to them"]}
+{"id": "basic-131", "kind": "plant", "prompt": "What do plants need to make food?", "reference": "Sunlight, water, and air.", "accept": ["sunlight water air", "sun water air", "light water and air", "sunlight and water", "carbon dioxide water sunlight", "sunlight water"]}
+{"id": "basic-132", "kind": "plant", "prompt": "What is the green part of a plant that catches sunlight called?", "reference": "A leaf.", "accept": []}
+{"id": "basic-133", "kind": "plant", "prompt": "What does a seed grow into?", "reference": "A plant.", "accept": []}
+{"id": "basic-134", "kind": "plant", "prompt": "What do trees give us to breathe?", "reference": "Oxygen.", "accept": []}
+{"id": "basic-135", "kind": "plant", "prompt": "What do we call a tree's outer covering?", "reference": "Bark.", "accept": []}
+{"id": "basic-136", "kind": "food", "prompt": "What do we make from grapes?", "reference": "Juice and raisins.", "accept": ["juice", "raisins", "jelly", "jam"]}
+{"id": "basic-137", "kind": "food", "prompt": "What do we make from apples?", "reference": "Juice and pie.", "accept": ["juice", "pie", "applesauce", "cider", "jam"]}
+{"id": "basic-138", "kind": "food", "prompt": "What food comes from a chicken?", "reference": "Eggs.", "accept": ["eggs", "chicken meat", "meat"]}
+{"id": "basic-139", "kind": "food", "prompt": "What food comes from a cow?", "reference": "Milk.", "accept": ["milk", "beef"]}
+{"id": "basic-140", "kind": "food", "prompt": "What do we call a small meal between lunch and dinner?", "reference": "A snack.", "accept": ["snack", "afternoon tea"]}
+{"id": "basic-141", "kind": "food", "prompt": "What is bread made from?", "reference": "Flour.", "accept": ["flour", "wheat"]}
+{"id": "basic-142", "kind": "food", "prompt": "What is cheese made from?", "reference": "Milk.", "accept": ["milk", "curds"]}
+{"id": "basic-143", "kind": "food", "prompt": "What do we call the sweet food bees make?", "reference": "Honey.", "accept": []}
+{"id": "basic-144", "kind": "food", "prompt": "Which drink is white and comes from cows?", "reference": "Milk.", "accept": []}
+{"id": "basic-145", "kind": "food", "prompt": "What do we use to sweeten a cake?", "reference": "Sugar.", "accept": ["sugar", "honey", "syrup", "icing sugar"]}
+{"id": "basic-146", "kind": "food", "prompt": "What do we call a frozen food made from milk?", "reference": "Ice cream.", "accept": []}
+{"id": "basic-147", "kind": "food", "prompt": "Is a carrot a fruit or a vegetable?", "reference": "A vegetable.", "accept": []}
+{"id": "basic-148", "kind": "food", "prompt": "What is the yellow part of an egg called?", "reference": "The yolk.", "accept": ["yolk"]}
+{"id": "basic-149", "kind": "food", "prompt": "What food do we use to make toast?", "reference": "Bread.", "accept": []}
+{"id": "basic-150", "kind": "food", "prompt": "What do we call a drink made from lemons?", "reference": "Lemonade.", "accept": ["lemonade", "lemon juice", "squash"]}
+{"id": "basic-151", "kind": "sky", "prompt": "What is the sun?", "reference": "A star.", "accept": []}
+{"id": "basic-152", "kind": "sky", "prompt": "What does the sun give us?", "reference": "Light and heat.", "accept": ["light and heat", "light", "heat", "warmth", "energy"]}
+{"id": "basic-153", "kind": "sky", "prompt": "What is the moon made of?", "reference": "Rock and dust.", "accept": ["rock and dust", "rock", "dust", "rocks"]}
+{"id": "basic-154", "kind": "sky", "prompt": "What do we call the group of stars we live in?", "reference": "The Milky Way galaxy.", "accept": ["milky way galaxy", "milky way", "galaxy"]}
+{"id": "basic-155", "kind": "sky", "prompt": "What planet do we live on?", "reference": "Earth.", "accept": []}
+{"id": "basic-156", "kind": "sky", "prompt": "What do we call the path the earth takes around the sun?", "reference": "An orbit.", "accept": []}
+{"id": "basic-157", "kind": "sky", "prompt": "How long does the earth take to go around the sun?", "reference": "One year.", "accept": []}
+{"id": "basic-158", "kind": "sky", "prompt": "What causes day and night?", "reference": "The earth spinning.", "accept": ["the earth spinning", "the earth turning", "the rotation of the earth", "the earth spins"]}
+{"id": "basic-159", "kind": "sky", "prompt": "What is the biggest planet?", "reference": "Jupiter.", "accept": []}
+{"id": "basic-160", "kind": "sky", "prompt": "What do we call a shooting star?", "reference": "A meteor.", "accept": ["meteor", "meteorite"]}
+{"id": "basic-161", "kind": "sky", "prompt": "What do we call the air around the earth?", "reference": "The atmosphere.", "accept": []}
+{"id": "basic-162", "kind": "sky", "prompt": "What are clouds made of?", "reference": "Tiny water drops.", "accept": ["tiny water drops", "water drops", "water droplets", "droplets of water"]}
+{"id": "basic-163", "kind": "sky", "prompt": "Why is the sky dark at night?", "reference": "The sun is on the other side of the earth.", "accept": ["the sun is on the other side of the earth", "the sun is on the other side", "the earth turned away from the sun"]}
+{"id": "basic-164", "kind": "sky", "prompt": "Why does a ball fall back down when you throw it up?", "reference": "Because gravity pulls it down.", "accept": ["gravity", "gravity pulls it down", "because of gravity"]}
+{"id": "basic-165", "kind": "sky", "prompt": "Why do things fall to the ground?", "reference": "Because of gravity.", "accept": ["gravity", "because of gravity", "gravity pulls them down"]}
+{"id": "basic-166", "kind": "geography", "prompt": "What is a mountain?", "reference": "A very high hill of rock and earth.", "accept": ["a very high hill", "a high hill", "a large hill", "a tall hill", "hill of rock and earth"]}
+{"id": "basic-167", "kind": "geography", "prompt": "What is the biggest ocean?", "reference": "The Pacific Ocean.", "accept": []}
+{"id": "basic-168", "kind": "geography", "prompt": "What do we call land with sand next to the sea?", "reference": "A beach.", "accept": ["the shore", "seaside", "shore"]}
+{"id": "basic-169", "kind": "geography", "prompt": "What is a river?", "reference": "Water that flows toward the sea.", "accept": ["water that flows toward the sea", "water flowing to the sea", "a stream of water", "flowing water"]}
+{"id": "basic-170", "kind": "sky", "prompt": "What do we call the study of stars?", "reference": "Astronomy.", "accept": ["astronomy"]}
+{"id": "basic-171", "kind": "home", "prompt": "What do we use to sweep the floor?", "reference": "A broom.", "accept": []}
+{"id": "basic-172", "kind": "home", "prompt": "What do we use to wash dishes?", "reference": "Soap and water.", "accept": []}
+{"id": "basic-173", "kind": "home", "prompt": "What do we use to keep a room warm in winter?", "reference": "A heater.", "accept": ["heater", "radiator"]}
+{"id": "basic-174", "kind": "home", "prompt": "What is a fridge for?", "reference": "Keeping food cold.", "accept": ["keeping food cold", "to keep food cold", "keeping food fresh", "storing food cold"]}
+{"id": "basic-175", "kind": "home", "prompt": "What is a chair for?", "reference": "Sitting.", "accept": ["sitting", "to sit"]}
+{"id": "basic-176", "kind": "home", "prompt": "What is a bed for?", "reference": "Sleeping.", "accept": ["sleeping", "to sleep", "rest"]}
+{"id": "basic-177", "kind": "home", "prompt": "What do we use to cut bread?", "reference": "A knife.", "accept": []}
+{"id": "basic-178", "kind": "home", "prompt": "What do we use to drink water?", "reference": "A cup.", "accept": []}
+{"id": "basic-179", "kind": "home", "prompt": "What do we use to open a locked door?", "reference": "A key.", "accept": []}
+{"id": "basic-180", "kind": "home", "prompt": "What is a window for?", "reference": "Letting in light and air.", "accept": ["letting in light and air", "letting in light", "letting air in", "to let in light", "letting light in"]}
+{"id": "basic-181", "kind": "jobs", "prompt": "Who drives a train?", "reference": "A train driver.", "accept": ["train driver", "engineer", "locomotive engineer"]}
+{"id": "basic-182", "kind": "jobs", "prompt": "Who puts out fires?", "reference": "A firefighter.", "accept": ["firefighter", "fireman", "fire fighter"]}
+{"id": "basic-183", "kind": "jobs", "prompt": "Who delivers letters?", "reference": "A mail carrier.", "accept": ["mail carrier", "postman", "mailman", "postal worker"]}
+{"id": "basic-184", "kind": "jobs", "prompt": "Who grows crops on a farm?", "reference": "A farmer.", "accept": ["farmer"]}
+{"id": "basic-185", "kind": "jobs", "prompt": "Who takes care of sick animals?", "reference": "A vet.", "accept": ["vet", "veterinarian"]}
+{"id": "basic-186", "kind": "jobs", "prompt": "What do we call a person who repairs cars?", "reference": "A mechanic.", "accept": ["mechanic"]}
+{"id": "basic-187", "kind": "jobs", "prompt": "What do we call a person who bakes bread?", "reference": "A baker.", "accept": ["baker"]}
+{"id": "basic-188", "kind": "jobs", "prompt": "What do we call a person who cuts hair?", "reference": "A barber or hairdresser.", "accept": ["barber", "hairdresser", "hair stylist"]}
+{"id": "basic-189", "kind": "home", "prompt": "What is a bus for?", "reference": "Carrying many people.", "accept": ["carrying many people", "carrying people", "taking people places", "carrying passengers"]}
+{"id": "basic-190", "kind": "home", "prompt": "What is a ladder for?", "reference": "Climbing up.", "accept": ["climbing up", "climbing", "to climb", "reaching high places"]}
+{"id": "basic-191", "kind": "math", "prompt": "What is 9 plus 4?", "reference": "13.", "accept": ["thirteen"]}
+{"id": "basic-192", "kind": "math", "prompt": "What is 15 plus 5?", "reference": "20.", "accept": ["twenty"]}
+{"id": "basic-193", "kind": "math", "prompt": "What is 7 times 2?", "reference": "14.", "accept": ["fourteen"]}
+{"id": "basic-194", "kind": "math", "prompt": "What is 20 minus 4?", "reference": "16.", "accept": ["sixteen"]}
+{"id": "basic-195", "kind": "time", "prompt": "How many months have 30 days?", "reference": "Four.", "accept": []}
+{"id": "basic-196", "kind": "time", "prompt": "How many days are in February in a normal year?", "reference": "28.", "accept": ["twenty-eight"]}
+{"id": "basic-197", "kind": "food", "prompt": "What do we call the first meal of the day?", "reference": "Breakfast.", "accept": []}
+{"id": "basic-198", "kind": "time", "prompt": "How many hours are in half a day?", "reference": "12.", "accept": ["twelve"]}
+{"id": "basic-199", "kind": "math", "prompt": "What is 100 minus 1?", "reference": "99.", "accept": ["ninety-nine"]}
+{"id": "basic-200", "kind": "math", "prompt": "What number comes after 99?", "reference": "100.", "accept": ["one hundred"]}

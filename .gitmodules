@@ -1,0 +1,6 @@
+[submodule "vulkan"]
+	path = vulkan
+	url = https://github.com/stellarie/little-vk.git
+[submodule "gemm"]
+	path = gemm
+	url = https://github.com/stellarie/little-gemm.git

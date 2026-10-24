@@ -1,0 +1,202 @@
+"""littlest for E1: dense decoder, one KV head, SwiGLU, RMSNorm, RoPE.
+
+Config "ternary=False" is run F (fp32 weights). Config "ternary=True" is run T:
+the attention and FFN matrices run through the ternary and int8 quantizers in
+the forward pass. The embedding, the tied head, and the norms stay fp32.
+Plain torch ops. ``set_matmul("gemm")`` sends the four linear layers of each
+block to the little_gemm CPU kernel instead, which is a CPU-only path.
+"""
+import math
+from dataclasses import asdict, dataclass
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from gemm_autograd import GemmLinear
+from quant import act_ste, ternary_weight
+
+MATMUL = "torch"
+MATMUL_KINDS = ("torch", "gemm")
+
+
+def set_matmul(kind, model=None):
+    """Select the linear-layer path. ``model`` enables the ternary guard.
+
+    The flag is module level, so a caller that switches it must switch it back.
+    """
+    global MATMUL
+    if kind not in MATMUL_KINDS:
+        raise ValueError(f"unknown matmul {kind!r}; expected one of {MATMUL_KINDS}")
+    if kind == "gemm" and model is not None and model.cfg.ternary:
+        raise ValueError("gemm training needs a dense model; ternary training stays on torch")
+    MATMUL = kind
+
+
+@dataclass(frozen=True)
+class Config:
+    vocab_size: int = 8192
+    hidden: int = 256
+    n_layers: int = 6
+    n_heads: int = 8
+    n_kv_heads: int = 1
+    ffn: int = 1024
+    ctx: int = 512
+    rope_theta: float = 10000.0
+    eps: float = 1e-6
+    ternary: bool = False
+
+    def dict(self):
+        return asdict(self)
+
+
+class RMSNorm(nn.Module):
+    def __init__(self, dim, eps):
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(dim))
+        self.eps = eps
+
+    def forward(self, x):
+        var = x.pow(2).mean(-1, keepdim=True)
+        return x * torch.rsqrt(var + self.eps) * self.weight
+
+
+class QuantLinear(nn.Module):
+    """Bias-free linear layer. Weight shape (out, in) matches the gemm W[N,K]."""
+
+    def __init__(self, in_features, out_features, ternary):
+        super().__init__()
+        self.weight = nn.Parameter(torch.empty(out_features, in_features))
+        self.ternary = ternary
+
+    def forward(self, x):
+        if not self.ternary:
+            if MATMUL == "gemm":
+                return GemmLinear.apply(x, self.weight)
+            return F.linear(x, self.weight)
+        return F.linear(act_ste(x), ternary_weight(self.weight))
+
+
+def rope_tables(head_dim, max_len, theta):
+    inv = 1.0 / (theta ** (torch.arange(0, head_dim, 2).float() / head_dim))
+    ang = torch.arange(max_len).float()[:, None] * inv[None, :]
+    ang = torch.cat([ang, ang], dim=-1)
+    return ang.cos(), ang.sin()
+
+
+def rotate_half(x):
+    h = x.shape[-1] // 2
+    return torch.cat([-x[..., h:], x[..., :h]], dim=-1)
+
+
+def apply_rope(x, cos, sin):
+    return x * cos + rotate_half(x) * sin
+
+
+class Attention(nn.Module):
+    def __init__(self, cfg):
+        super().__init__()
+        self.n_heads = cfg.n_heads
+        self.n_kv = cfg.n_kv_heads
+        self.head_dim = cfg.hidden // cfg.n_heads
+        self.q_dim = self.n_heads * self.head_dim
+        self.kv_dim = self.n_kv * self.head_dim
+        self.qkv = QuantLinear(cfg.hidden, self.q_dim + 2 * self.kv_dim,
+                               cfg.ternary)
+        self.out = QuantLinear(self.q_dim, cfg.hidden, cfg.ternary)
+
+    def forward(self, x, cos, sin):
+        b, t, _ = x.shape
+        q, k, v = self.qkv(x).split([self.q_dim, self.kv_dim, self.kv_dim], -1)
+        q = q.view(b, t, self.n_heads, self.head_dim).transpose(1, 2)
+        k = k.view(b, t, self.n_kv, self.head_dim).transpose(1, 2)
+        v = v.view(b, t, self.n_kv, self.head_dim).transpose(1, 2)
+        q = apply_rope(q, cos, sin)
+        k = apply_rope(k, cos, sin)
+        if self.n_kv != self.n_heads:
+            rep = self.n_heads // self.n_kv
+            k = k[:, :, None].expand(b, self.n_kv, rep, t, -1).reshape(
+                b, self.n_heads, t, self.head_dim)
+            v = v[:, :, None].expand(b, self.n_kv, rep, t, -1).reshape(
+                b, self.n_heads, t, self.head_dim)
+        # The fused path needs about 25% less GPU memory than a manual softmax.
+        y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        return self.out(y.transpose(1, 2).reshape(b, t, -1))
+
+
+class SwiGLU(nn.Module):
+    def __init__(self, cfg):
+        super().__init__()
+        self.ffn = cfg.ffn
+        self.gate_up = QuantLinear(cfg.hidden, 2 * cfg.ffn, cfg.ternary)
+        self.down = QuantLinear(cfg.ffn, cfg.hidden, cfg.ternary)
+
+    def forward(self, x):
+        gate, up = self.gate_up(x).split([self.ffn, self.ffn], -1)
+        return self.down(F.silu(gate) * up)
+
+
+class Block(nn.Module):
+    def __init__(self, cfg):
+        super().__init__()
+        self.n1 = RMSNorm(cfg.hidden, cfg.eps)
+        self.attn = Attention(cfg)
+        self.n2 = RMSNorm(cfg.hidden, cfg.eps)
+        self.mlp = SwiGLU(cfg)
+
+    def forward(self, x, cos, sin):
+        x = x + self.attn(self.n1(x), cos, sin)
+        return x + self.mlp(self.n2(x))
+
+
+class Decoder(nn.Module):
+    def __init__(self, cfg=None):
+        super().__init__()
+        self.cfg = cfg or Config()
+        c = self.cfg
+        self.embed = nn.Embedding(c.vocab_size, c.hidden)
+        self.blocks = nn.ModuleList(Block(c) for _ in range(c.n_layers))
+        self.norm = RMSNorm(c.hidden, c.eps)
+        cos, sin = rope_tables(c.hidden // c.n_heads, c.ctx, c.rope_theta)
+        self.register_buffer("cos", cos, persistent=False)
+        self.register_buffer("sin", sin, persistent=False)
+        self._init_weights()
+
+    def _init_weights(self):
+        # Same draw order for F and T, so one seed gives identical init.
+        std = 0.02
+        resid_std = std / math.sqrt(2 * self.cfg.n_layers)
+        nn.init.normal_(self.embed.weight, std=std)
+        for blk in self.blocks:
+            nn.init.normal_(blk.attn.qkv.weight, std=std)
+            nn.init.normal_(blk.attn.out.weight, std=resid_std)
+            nn.init.normal_(blk.mlp.gate_up.weight, std=std)
+            nn.init.normal_(blk.mlp.down.weight, std=resid_std)
+
+    def forward(self, tokens):
+        """Return logits of shape (B, T, vocab). The head ties to the embedding."""
+        t = tokens.shape[1]
+        cos, sin = self.cos[:t], self.sin[:t]
+        x = self.embed(tokens)
+        for blk in self.blocks:
+            x = blk(x, cos, sin)
+        return self.norm(x) @ self.embed.weight.t()
+
+    def param_groups(self, weight_decay):
+        """Decay matrices and the embedding. Skip the norm gains."""
+        decay, no_decay = [], []
+        for p in self.parameters():
+            (decay if p.ndim >= 2 else no_decay).append(p)
+        return [(decay, weight_decay), (no_decay, 0.0)]
+
+    def quant_linears(self):
+        """Yield (name, module) for every matrix that run T quantizes."""
+        for i, blk in enumerate(self.blocks):
+            yield f"blocks.{i}.attn.qkv", blk.attn.qkv
+            yield f"blocks.{i}.attn.out", blk.attn.out
+            yield f"blocks.{i}.mlp.gate_up", blk.mlp.gate_up
+            yield f"blocks.{i}.mlp.down", blk.mlp.down
+
+
+def count_params(model) -> int:
+    return sum(p.numel() for p in model.parameters())

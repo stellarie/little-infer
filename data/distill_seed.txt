@@ -1,0 +1,302 @@
+# Distill seed prompts: 300 hand-written child-level questions.
+# One prompt per line. Lines starting with # are comments.
+What color is the sky on a clear day?
+What color are most leaves in summer?
+What color is the sun?
+What color is fresh snow?
+What color is the deep ocean?
+What color is grass?
+What color is a ripe strawberry?
+What color is a ripe banana?
+What color is milk?
+What color is a carrot?
+What color is coal?
+What color is a rain cloud?
+Which colors are on a traffic light?
+What color do you get when you mix red and blue?
+What color do you get when you mix blue and yellow?
+What color do you get when you mix red and yellow?
+What color do you get when you mix black and white?
+What color is a flamingo?
+What color is an orange fruit?
+What color is an elephant usually?
+What color is a zebra?
+What color are most school buses?
+What color is a fire truck?
+What color are the stars at night?
+What color is a lemon?
+What color is a tomato?
+What color is chocolate?
+What color is a blueberry?
+What color is a tree trunk?
+What color is a cucumber?
+What color is a pumpkin?
+What color is a grape?
+What color is beach sand?
+What color is water in a cup?
+What color is a polar bear's fur?
+What color is a ladybug?
+What color is a baby chick?
+What color is an eggplant?
+What color is the outside of a watermelon?
+What color is a brick?
+What sound does a cow make?
+What sound does a cat make?
+What sound does a dog make?
+What sound does a duck make?
+What sound does a sheep make?
+What sound does a pig make?
+What sound does a chicken make?
+What sound does a horse make?
+What sound does a frog make?
+What sound does a bee make?
+What do rabbits like to eat?
+What do pandas eat?
+What do cows eat?
+Where do penguins live?
+Where do polar bears live?
+Where do camels live?
+Where do fish live?
+Where do owls sleep in the day?
+How many legs does a spider have?
+How many legs does an insect have?
+How many legs does a dog have?
+How many legs does a crab have?
+Can birds fly?
+Can fish breathe under water?
+Can a penguin fly?
+What do bees make?
+What do birds build?
+What does a butterfly grow from?
+What does a frog grow from?
+Which animal is the tallest?
+Which animal is the biggest in the sea?
+Which animal is the fastest on land?
+Which animal has a long trunk?
+Which animal has a long neck?
+Which animal carries its baby in a pocket?
+Which animal hangs upside down to sleep?
+Which animal is called the king of the jungle?
+What is a baby cat called?
+What is a baby dog called?
+What is a baby cow called?
+What is a baby sheep called?
+What is a baby chicken called?
+What is a baby duck called?
+Why do dogs wag their tails?
+Why do cats purr?
+What do whales live in?
+What do squirrels hide for winter?
+What does a cow give us to drink?
+What does a hen lay?
+What is the largest bird?
+How many fingers are on one hand?
+How many toes are on one foot?
+How many days are in a week?
+How many months are in a year?
+How many wheels does a bicycle have?
+How many wheels does a car have?
+How many wheels does a tricycle have?
+How many sides does a square have?
+How many sides does a triangle have?
+How many sides does a circle have?
+What number comes after 9?
+What number comes before 5?
+What is 1 plus 1?
+What is 2 plus 3?
+What is 5 plus 5?
+What is 10 plus 10?
+What is 7 minus 3?
+What is 9 minus 4?
+What is 10 minus 2?
+What is 2 times 2?
+What is 2 times 5?
+What is 3 times 2?
+What is 5 times 2?
+What is half of 10?
+What is half of 20?
+What is half of 6?
+Which number is bigger, 7 or 9?
+Which number is smaller, 3 or 8?
+If I have 2 apples and get 3 more, how many do I have?
+If I have 5 sweets and eat 2, how many are left?
+If I have 3 marbles and get 3 more, how many do I have?
+If I have 10 cookies and give away 4, how many are left?
+How many pencils are in a pair?
+How many eggs are in a dozen?
+How many minutes are in an hour?
+How many hours are in a day?
+How many seconds are in a minute?
+How many days are in two weeks?
+How many colors are in a rainbow?
+How many fingers are on two hands?
+How many toes are on two feet?
+Which is more, 4 or 6?
+Can you count from 1 to 5?
+Can you count down from 5 to 1?
+What is the first number you say when you count?
+What does zero mean?
+Is 10 bigger than 20?
+Is 2 bigger than 5?
+What is 20 plus 20?
+What is 3 plus 7?
+What is 8 plus 2?
+What is 6 minus 1?
+What is 4 minus 4?
+What is 9 plus 1?
+What is 12 plus 8?
+What is 15 minus 5?
+What is 2 plus 2 plus 2?
+How many shoes are in 3 pairs?
+How many eyes do two people have?
+How many hands does one person have?
+What falls from clouds when it rains?
+What falls from the sky when it snows?
+What do we call water falling from the sky?
+What do we use to stay dry in the rain?
+What do we call the loud noise in a storm?
+What do we call the flash of light in a storm?
+What is the weather like on a sunny day?
+What is fog?
+What is wind?
+Why do we wear a warm coat in winter?
+Why do we wear a hat in summer?
+Which season comes after winter?
+Which season comes after spring?
+Which season comes after summer?
+Which season comes after autumn?
+Which season is the coldest?
+Which season is the hottest?
+What happens to the leaves in autumn?
+What melts when the weather gets warm?
+What is a rainbow made of?
+When can you see a rainbow?
+Why is the sky blue?
+What makes the sun feel warm?
+Why do we see the sun in the day?
+What is a cloud?
+Where does rain go after it falls?
+What is a puddle?
+Do all clouds bring rain?
+What is a thunderstorm?
+What should you do when you hear thunder?
+What do we use to smell?
+What do we use to taste?
+What do we use to hear?
+What do we use to see?
+What do we use to touch?
+How many eyes do you have?
+How many ears do you have?
+How many noses do you have?
+How many mouths do you have?
+What does the heart do?
+What do lungs do?
+What do we use to chew food?
+What do we use to walk?
+What do we use to think?
+Why do we sleep?
+Why do we eat food?
+Why do we drink water?
+Why do we brush our teeth?
+Why do we wash our hands?
+What do our teeth help us do?
+What is a sneeze?
+What is a yawn?
+What happens when you get a small cut?
+Why do we wear shoes?
+Why do we have bones?
+What is skin for?
+Why do we shiver when we are cold?
+Why do we sweat when we are hot?
+What does soap do?
+What is a fever?
+Why is sleep good for us?
+What are the five senses?
+What does your stomach do?
+Why do we have eyebrows?
+What do we do when we are thirsty?
+What do we do when we are tired?
+Why do we eat breakfast?
+What should you do before you eat?
+Why is milk good for your bones?
+Why do we cover our mouth when we cough?
+What do you say when you meet someone in the morning?
+What do you say when you go to bed?
+What do you say when someone helps you?
+What do you say when you want something?
+What do you say when you bump into someone?
+What do you say when someone gives you a gift?
+What do you say when you leave?
+What do you say after someone says thank you?
+What do you say when you answer the phone?
+What do you say when you meet a friend in the afternoon?
+Why do we say please?
+Why do we say sorry?
+What is a friend?
+How do you make a new friend?
+What do you do when a friend is sad?
+What do you say when someone is hurt?
+How do you greet a grandparent?
+What do you do when you want to speak in class?
+What do you say when you leave a shop?
+What do you say when you meet someone at night?
+What is a kind thing to say to a friend?
+Why is it good to share?
+What do you do when you make a mistake?
+What do you say when you are wrong?
+What does a smile do for other people?
+What do plants need to grow?
+What do plants make for us to breathe?
+What part of a plant is underground?
+What do seeds grow into?
+What is a flower?
+What do bees take from flowers?
+How does water reach the leaves of a plant?
+What is a vegetable?
+What is a fruit?
+Is a tomato a fruit or a vegetable?
+What do we make from wheat?
+What do we make from milk?
+What is a meal in the morning called?
+What is a meal at midday called?
+What do we call a meal in the evening?
+What is rice?
+What do we fry eggs in?
+What do we drink from?
+What do we use to eat soup?
+What do we call frozen water?
+What happens to ice in a warm room?
+Where does the sun come up?
+Where does the sun go down?
+What is the moon?
+What is a star?
+What is the earth?
+Why does the moon look bright at night?
+How many planets are near the sun?
+What is a rocket?
+What do astronauts wear in space?
+What is a car used for?
+What is a train used for?
+What is a plane used for?
+What is a boat used for?
+What is a bicycle used for?
+What do we call the person who drives a bus?
+What do we call the person who flies a plane?
+What do we call the person who teaches a class?
+What do we call the person who treats sick people?
+What is a library?
+What do we use to write on paper?
+What do we use to read in the dark?
+What is a pencil for?
+What is a book?
+What do we do at school?
+What is a family?
+What do you call your mother's mother?
+What do you call your father's father?
+What do you do when you wake up?
+What should you do before you cross a road?
+What should you do before you go to bed?
+What is a clock for?
+What do we use to keep food cold?
+What do we use to cut paper?
+Where does a bird sleep at night?

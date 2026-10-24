@@ -1,0 +1,25 @@
+[project]
+name = "little-probe-rocm"
+version = "0.1.0"
+description = "AMD PyTorch ROCm 7.2.1 for Windows (official wheels, cp312)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "rocm[libraries]==7.2.1",
+    "rocm-sdk-core",
+    "rocm-sdk-devel",
+    "rocm-sdk-libraries-custom",
+    "torch",
+    "numpy",
+    "psutil",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+# Pure-Python meta package, only distributed as an sdist by AMD.
+rocm = { url = "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm-7.2.1.tar.gz" }
+rocm-sdk-core = { url = "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm_sdk_core-7.2.1-py3-none-win_amd64.whl" }
+rocm-sdk-devel = { url = "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm_sdk_devel-7.2.1-py3-none-win_amd64.whl" }
+rocm-sdk-libraries-custom = { url = "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/rocm_sdk_libraries_custom-7.2.1-py3-none-win_amd64.whl" }
+torch = { url = "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/torch-2.9.1%2Brocm7.2.1-cp312-cp312-win_amd64.whl" }

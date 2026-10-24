@@ -6,3 +6,13 @@ data/tokens/
 .venv*/
 __pycache__/
 probe/results/raw/
+RESULTS.md
+*/RESULTS.md
+probe/results/
+vulkan/results/
+gemm/results/
+train/runs/
+train/BACKENDS.md
+train/DISTILL_RESULTS.md
+train/SAMPLING.md
+train/SFT_RESULTS.md

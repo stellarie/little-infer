@@ -1,0 +1,20 @@
+[project]
+name = "little-train"
+version = "0.1.0"
+description = "E1 ternary twin: littlest F and T training on torch-directml"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "torch-directml==0.2.5.dev240914",
+    "torch==2.4.1",
+    "numpy<2",
+    "psutil",
+    "tokenizers",
+    "pytest",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
