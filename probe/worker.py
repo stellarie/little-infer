@@ -4,8 +4,9 @@ This file runs inside a backend env. bench.py is the driver.
 """
 import argparse
 import json
+import os
 import re
-import subprocess
+import resource
 import sys
 import threading
 import time
@@ -28,83 +29,69 @@ def log(msg):
 
 
 class GpuSampler:
-    """Sample per-process GPU counters with typeperf once per second."""
+    """Sample device-wide amdgpu sysfs counters once per second.
 
-    def __init__(self):
-        pid = PROC.pid
-        self.paths = [
-            rf"\GPU Engine(pid_{pid}_*)\Utilization Percentage",
-            rf"\GPU Process Memory(pid_{pid}_*)\Dedicated Usage",
-        ]
-        self.rows = []
-        self.header = None
-        self.proc = None
+    sysfs has no per-process counters. Run nothing else on the GPU meanwhile.
+    The sampled card is the AMD card with the most VRAM.
+    """
+
+    def __init__(self, interval=1.0):
+        self.interval = interval
+        self.dev = self._find_device()
+        self.utils, self.mems = [], []
+        self._stop = threading.Event()
+        self.thread = None
+
+    @staticmethod
+    def _find_device():
+        best, best_vram = None, -1
+        for dev in Path("/sys/class/drm").glob("card[0-9]*/device"):
+            try:
+                if (dev / "vendor").read_text().strip() != "0x1002":
+                    continue
+                vram = int((dev / "mem_info_vram_total").read_text())
+                (dev / "gpu_busy_percent").read_text()
+            except (OSError, ValueError):
+                continue
+            if vram > best_vram:
+                best, best_vram = dev, vram
+        return best
+
+    def _sample(self):
+        try:
+            util = float((self.dev / "gpu_busy_percent").read_text())
+            mem = float((self.dev / "mem_info_vram_used").read_text())
+        except (OSError, ValueError):
+            return
+        self.utils.append(util)
+        self.mems.append(mem)
+
+    def _read(self):
+        while not self._stop.wait(self.interval):
+            self._sample()
 
     def start(self):
-        try:
-            self.proc = subprocess.Popen(
-                ["typeperf", *self.paths, "-si", "1"],
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-        except OSError:
-            self.proc = None
+        if self.dev is None:
             return
         self.thread = threading.Thread(target=self._read, daemon=True)
         self.thread.start()
-        time.sleep(1.2)
-
-    def _read(self):
-        import csv
-        for row in csv.reader(self.proc.stdout):
-            if not row:
-                continue
-            if self.header is None:
-                self.header = row
-            else:
-                self.rows.append(row)
 
     def stop(self):
-        if self.proc is None:
-            return {}
-        self.proc.terminate()
-        try:
-            self.proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            self.proc.kill()
-        self.thread.join(timeout=2)
-        self.proc.stdout.close()
+        if self.thread is not None:
+            self._stop.set()
+            self.thread.join(timeout=2)
+            self._sample()
         return self.summary()
 
     def summary(self):
-        if not self.header or not self.rows:
-            return {"gpu_util_avg": None, "gpu_mem_peak_mb": None,
-                    "gpu_samples": 0}
-        eng = {}
-        mem = []
-        for i, name in enumerate(self.header):
-            if i == 0:
-                continue
-            if "GPU Engine" in name:
-                m = re.search(r"engtype_(.*?)\)", name)
-                eng.setdefault(m.group(1) if m else "?", []).append(i)
-            elif "GPU Process Memory" in name:
-                mem.append(i)
-        utils, mems = [], []
-        for row in self.rows:
-            try:
-                per_type = [sum(float(row[i]) for i in idx)
-                            for idx in eng.values()]
-                utils.append(max(per_type) if per_type else 0.0)
-                mems.append(sum(float(row[i]) for i in mem))
-            except (ValueError, IndexError):
-                continue
-        if not utils:
+        if not self.utils:
             return {"gpu_util_avg": None, "gpu_mem_peak_mb": None,
                     "gpu_samples": 0}
         return {
-            "gpu_util_avg": round(sum(utils) / len(utils), 1),
-            "gpu_util_max": round(max(utils), 1),
-            "gpu_mem_peak_mb": round(max(mems) / 1e6, 1) if mems else None,
-            "gpu_samples": len(utils),
+            "gpu_util_avg": round(sum(self.utils) / len(self.utils), 1),
+            "gpu_util_max": round(max(self.utils), 1),
+            "gpu_mem_peak_mb": round(max(self.mems) / 1e6, 1),
+            "gpu_samples": len(self.utils),
         }
 
 
@@ -139,10 +126,8 @@ class Meter:
 
 
 def peak_ram_mb():
-    try:
-        return round(PROC.memory_info().peak_wset / 1e6, 1)
-    except AttributeError:
-        return round(PROC.memory_info().rss / 1e6, 1)
+    # ru_maxrss is in KiB on Linux.
+    return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e3, 1)
 
 
 def lcg_data(n_batches, batch, seed=0):
@@ -199,14 +184,12 @@ class Backend:
         import torch
         self.torch = torch
         self.name = name
-        self.is_gpu = name in ("directml", "rocm")
+        self.is_gpu = name == "rocm"
         if name == "cpu":
             self.device = torch.device("cpu")
-        elif name == "directml":
-            import torch_directml
-            self.device = torch_directml.device()
-            self.device_name = torch_directml.device_name(0)
         elif name == "rocm":
+            # Navi 23 (gfx1032) runs the gfx1030 kernels.
+            os.environ.setdefault("HSA_OVERRIDE_GFX_VERSION", "10.3.0")
             if not torch.cuda.is_available():
                 raise RuntimeError(
                     "torch.cuda.is_available() is False; "
@@ -219,8 +202,6 @@ class Backend:
     def sync(self, t=None):
         if self.name == "rocm":
             self.torch.cuda.synchronize()
-        elif self.name == "directml" and t is not None:
-            t.cpu()
 
 
 def op_smoke(be, optim="adamw"):
@@ -381,105 +362,9 @@ def run_torch(args, be, out):
         log(f"infer failed: {out['infer_error']}")
 
 
-def run_ort(args, out):
-    import numpy as np
-    import onnxruntime as ort
-    import torch
-    from model import Config, Decoder
-
-    torch.manual_seed(0)
-    cfg = Config()
-    model = Decoder(cfg).eval()
-    out["params"] = sum(p.numel() for p in model.parameters())
-    L, H, D = cfg.n_layers, cfg.n_heads, cfg.hidden // cfg.n_heads
-    n_gen = 64 if args.quick else 512
-    reps = 1 if args.quick else 3
-    torch.set_num_threads(1)
-
-    class Step(torch.nn.Module):
-        def __init__(self, m):
-            super().__init__()
-            self.m = m
-
-        def forward(self, tok, pk, pv):
-            cache = [(pk[i], pv[i]) for i in range(L)]
-            logits, nc = self.m(tok, cache)
-            return (logits,
-                    torch.stack([c[0] for c in nc]),
-                    torch.stack([c[1] for c in nc]))
-
-    path = Path(args.onnx_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tok = torch.zeros(1, 1, dtype=torch.long)
-    pk = torch.zeros(L, 1, H, 3, D)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        torch.onnx.export(
-            Step(model), (tok, pk, pk.clone()), str(path), dynamo=False,
-            input_names=["tok", "pk", "pv"],
-            output_names=["logits", "nk", "nv"],
-            dynamic_axes={"pk": {3: "s"}, "pv": {3: "s"},
-                          "nk": {3: "s1"}, "nv": {3: "s1"}},
-            opset_version=17)
-    out["onnx_mb"] = round(path.stat().st_size / 1e6, 2)
-    log(f"exported {path}")
-
-    # Parity check against torch at export time.
-    prompt = [7]
-    sess_providers = {"ort-dml": ["DmlExecutionProvider"],
-                      "ort-cpu": ["CPUExecutionProvider"]}[args.backend]
-    so = ort.SessionOptions()
-    if args.threads:
-        so.intra_op_num_threads = args.threads
-    if args.backend == "ort-dml":
-        so.enable_mem_pattern = False
-        so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-    sess = ort.InferenceSession(str(path), so, providers=sess_providers)
-    out["ort_providers"] = sess.get_providers()
-
-    def ort_generate(n):
-        pk = np.zeros((L, 1, H, 0, D), np.float32)
-        pv = np.zeros((L, 1, H, 0, D), np.float32)
-        t = np.array([prompt], np.int64)
-        toks = []
-        for _ in range(n):
-            logits, pk, pv = sess.run(None, {"tok": t, "pk": pk, "pv": pv})
-            nxt = int(logits[0, -1].argmax())
-            toks.append(nxt)
-            t = np.array([[nxt]], np.int64)
-        return toks
-
-    with torch.no_grad():
-        ref = []
-        cache = None
-        t = torch.tensor([prompt])
-        for _ in range(16):
-            lg, cache = model(t, cache)
-            nxt = int(lg[0, -1].argmax())
-            ref.append(nxt)
-            t = torch.tensor([[nxt]])
-    got = ort_generate(16)
-    out["ort_matches_torch_16"] = got == ref
-    log(f"parity {got == ref}")
-
-    be_gpu = args.backend == "ort-dml"
-    ort_generate(16)
-    time.sleep(1.0)
-    with Meter(be_gpu) as m:
-        for _ in range(reps):
-            toks = ort_generate(n_gen)
-    inf = m.stats()
-    inf.update({"tokens": n_gen * reps, "batch": 1, "reps": reps,
-                "tokens_per_s": round(n_gen * reps / m.wall, 1),
-                "generated_ok": len(toks) == n_gen})
-    out["infer"] = inf
-    log(f"infer {inf}")
-
-
 def versions():
     v = {"python": sys.version.split()[0]}
-    for mod in ("torch", "torch_directml", "onnxruntime", "onnx", "numpy",
-                "psutil"):
+    for mod in ("torch", "numpy", "psutil"):
         try:
             v[mod] = __import__(mod).__version__
         except Exception:  # noqa: BLE001
@@ -494,7 +379,7 @@ def versions():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--backend", required=True,
-                    choices=["cpu", "directml", "rocm", "ort-dml", "ort-cpu"])
+                    choices=["cpu", "rocm"])
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--optim", choices=["adamw", "manual"], default="adamw")
@@ -503,7 +388,6 @@ def main():
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--tag", default=None)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--onnx-path", default="results/raw/probe.onnx")
     args = ap.parse_args()
 
     out = {"backend": args.backend, "tag": args.tag or args.backend,
@@ -518,16 +402,13 @@ def main():
     try:
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
-            if args.backend.startswith("ort"):
-                run_ort(args, out)
-            else:
-                import torch
-                if args.threads:
-                    torch.set_num_threads(args.threads)
-                out["torch_threads"] = torch.get_num_threads()
-                be = Backend(args.backend)
-                out["device_name"] = getattr(be, "device_name", "cpu")
-                run_torch(args, be, out)
+            import torch
+            if args.threads:
+                torch.set_num_threads(args.threads)
+            out["torch_threads"] = torch.get_num_threads()
+            be = Backend(args.backend)
+            out["device_name"] = getattr(be, "device_name", "cpu")
+            run_torch(args, be, out)
             caught = list(w)
     except Exception as e:  # noqa: BLE001
         out["status"] = "failed"

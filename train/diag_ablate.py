@@ -32,7 +32,7 @@ def with_quant(model, weights: bool, acts: bool):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--device", default="dml", choices=["dml", "cpu"])
+    ap.add_argument("--device", default="gpu", choices=["gpu", "cpu"])
     ap.add_argument("--batch", type=int, default=16)
     args = ap.parse_args()
     device = get_device(args.device)

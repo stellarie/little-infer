@@ -148,7 +148,7 @@ def main() -> None:
     ap.add_argument("--ckpt-every", type=int, default=2000)
     ap.add_argument("--log-every", type=int, default=50)
     ap.add_argument("--threads", type=int, default=2)
-    ap.add_argument("--device", default="dml", choices=["dml", "cpu"])
+    ap.add_argument("--device", default="gpu", choices=["gpu", "cpu"])
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--pause-every-min", type=float, default=0.0,
                     help="rest after this many minutes of training; 0 disables")
@@ -240,7 +240,7 @@ def main() -> None:
         step_loss.cpu()
 
         done = step + 1
-        if done == 20 and gpu.proc is None:
+        if done == 20 and not gpu.running:
             gpu.start()
         if done % args.log_every == 0 or done == total:
             lv = torch.stack(losses).float().cpu().numpy()

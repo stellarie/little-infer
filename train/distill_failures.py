@@ -197,8 +197,8 @@ def main():
     ap.add_argument("--temp", type=float, default=0.7)
     ap.add_argument("--top-p", type=float, default=0.9)
     ap.add_argument("--seed", type=int, default=7)
-    ap.add_argument("--device", default=None, choices=["dml", "cpu"],
-                    help="dml (default for torch) or cpu; gemm is CPU only")
+    ap.add_argument("--device", default=None, choices=["gpu", "cpu"],
+                    help="gpu (default for torch) or cpu; gemm is CPU only")
     ap.add_argument("--backend", default="torch", choices=["torch", "gemm"],
                     help="torch decoding, or numpy plus little_gemm kernels")
     ap.add_argument("--quant", default="f32", choices=["f32", "q8"],
@@ -216,8 +216,8 @@ def main():
                     help="earlier failures.jsonl whose hand labels apply to identical replies")
     args = ap.parse_args()
 
-    device_name = args.device or ("cpu" if args.backend == "gemm" else "dml")
-    if args.backend == "gemm" and device_name == "dml":
+    device_name = args.device or ("cpu" if args.backend == "gemm" else "gpu")
+    if args.backend == "gemm" and device_name == "gpu":
         sys.exit("--backend gemm is CPU only; pass --device cpu or drop --device")
 
     model_path = Path(args.model) if args.model else RUNS / args.run / "model.pt"

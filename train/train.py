@@ -73,9 +73,9 @@ def main():
                     help="run this many steps into runs/smoke_<run>")
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--threads", type=int, default=2,
-                    help="torch CPU threads; DirectML needs few, more only add CPU cost")
+                    help="torch CPU threads; the GPU path needs few, more only add CPU cost")
     ap.add_argument("--eval-batch", type=int, default=16)
-    ap.add_argument("--device", default="dml", choices=["dml", "cpu"])
+    ap.add_argument("--device", default="gpu", choices=["gpu", "cpu"])
     ap.add_argument("--matmul", default="torch", choices=["torch", "gemm"],
                     help="linear layers on torch, or on the little_gemm f32 kernel (CPU only)")
     ap.add_argument("--tag", default="", help="suffix for the run directory")
@@ -183,7 +183,7 @@ def main():
         step_loss.cpu()
 
         done = step + 1
-        if done == 20 and gpu.proc is None:
+        if done == 20 and not gpu.running:
             gpu.start()
         if done == hash_steps and start == 0:
             hash_path.write_text(json.dumps(

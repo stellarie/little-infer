@@ -1,16 +1,27 @@
 """Validation loss, device selection, and greedy decoding shared by the scripts."""
-import torch
-import torch.nn.functional as F
+import os
 
-from data import gather
+# Navi 23 (gfx1032) runs the gfx1030 kernels. HIP reads this once, at the
+# first GPU query. Even a CPU backward() makes that query through autograd,
+# so the variable is set at import, before any tensor work.
+os.environ.setdefault("HSA_OVERRIDE_GFX_VERSION", "10.3.0")
+
+import torch  # noqa: E402
+import torch.nn.functional as F  # noqa: E402
+
+from data import gather  # noqa: E402
 
 
 def get_device(name: str):
+    """Map a --device name to a torch device. ``gpu`` is the ROCm device."""
     if name == "cpu":
         return torch.device("cpu")
-    if name == "dml":
-        import torch_directml
-        return torch_directml.device()
+    if name == "gpu":
+        if not torch.cuda.is_available():
+            raise RuntimeError(
+                "--device gpu needs a visible ROCm GPU, but "
+                "torch.cuda.is_available() is False. Use --device cpu.")
+        return torch.device("cuda")
     raise ValueError(name)
 
 

@@ -17,6 +17,7 @@ for p in (str(TRAIN), str(ROOT / "gemm" / "python")):
         sys.path.insert(0, p)
 
 backend = pytest.importorskip("backend")
+from common import run_dir  # noqa: E402
 
 PROMPTS = [
     [1, 10, 20, 30, 40, 50, 60],
@@ -29,6 +30,8 @@ PROMPTS = [
 @pytest.fixture(scope="module")
 def models():
     """One SFT model, shared by the torch and gemm backends."""
+    if not (run_dir("SFT") / "model.pt").exists():
+        pytest.skip("runs/SFT/model.pt is not in the tree")
     torch_backend = backend.load("SFT", "torch", threads=2)
     return torch_backend, torch_backend.model
 
@@ -112,6 +115,8 @@ def test_decode_32_steps_keep_argmax(models, kind):
 
 def test_decode_32_steps_run_t_ternary():
     """Run T is the ternary model. Its t2 backend must track its torch forward."""
+    if not (run_dir("T") / "model.pt").exists():
+        pytest.skip("runs/T/model.pt is not in the tree")
     tb = backend.load("T", "torch", threads=2)
     gb = backend.load("T", "t2", threads=1, model=tb.model)
     ids = [1, 10, 20, 30, 40, 50, 60]

@@ -35,7 +35,7 @@ BATCH, MICRO = 40, 4
 N_DIS, N_CHAT, N_PRE, N_PRE_EXTRA = 8, 12, 12, 8
 BEST = RUNS / "DISTILL3" / "best.pt"
 ROWS = [("gemm", "cpu", 1), ("gemm", "cpu", 4),
-        ("torch", "cpu", 1), ("torch", "cpu", 4), ("torch", "dml", 2)]
+        ("torch", "cpu", 1), ("torch", "cpu", 4), ("torch", "gpu", 2)]
 
 
 def one_batch():
