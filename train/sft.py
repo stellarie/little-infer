@@ -226,7 +226,7 @@ def main():
     ap.add_argument("--forget-limit", type=float, default=0.10)
     ap.add_argument("--stop-on-distill-rise", type=int, default=0,
                     help="stop after this many rises of the distill validation loss; 0 disables")
-    ap.add_argument("--device", default="dml", choices=["dml", "cpu"])
+    ap.add_argument("--device", default="gpu", choices=["gpu", "cpu"])
     ap.add_argument("--matmul", default="torch", choices=["torch", "gemm"],
                     help="linear layers on torch, or on the little_gemm f32 kernel (CPU only)")
     ap.add_argument("--threads", type=int, default=2)
@@ -411,7 +411,7 @@ def main():
         step_loss.cpu()
 
         done = step + 1
-        if done == 20 and gpu.proc is None:
+        if done == 20 and not gpu.running:
             gpu.start()
         if done % args.log_every == 0 or done == total:
             lv = torch.stack(losses).float().cpu().numpy()

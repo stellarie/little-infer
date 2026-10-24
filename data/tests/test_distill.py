@@ -474,12 +474,28 @@ def test_kaomoji_rule_drops_tildes_faces_and_symbols():
 
 def test_launch_rewrite_drops_persona_flags_and_sets_the_port():
     import distill_momo_launch as launch
-    args = ["C:\\momo\\llama-server.exe", "--model", "m.gguf", "--port", "8091",
+    args = ["/opt/momo/llama-server", "--model", "m.gguf", "--port", "8091",
             "-np", "1", "--jinja", "--chat-template-kwargs", '{"enable_thinking":true}',
-            "--chat-template-file", "C:/momo/templates/chat-momo.jinja", "-ngl", "99"]
+            "--chat-template-file", "/opt/momo/templates/chat-momo.jinja", "-ngl", "99"]
     out = launch.rewrite(args, 8093, 4)
     assert "--chat-template-file" not in out and "--chat-template-kwargs" not in out
     assert "chat-momo.jinja" not in out
     assert out[out.index("--port") + 1] == "8093"
     assert out[out.index("-np") + 1] == "4"
-    assert "C:\\momo\\llama-server.exe" in out and "-ngl" in out
+    assert "/opt/momo/llama-server" in out and "-ngl" in out
+
+
+def test_launch_show_command_reads_the_script_in_the_given_directory(tmp_path):
+    import distill_momo_launch as launch
+    (tmp_path / "start-momo.sh").write_text(
+        "echo /opt/momo/llama-server --model /opt/momo/m.gguf --port 8091\n")
+    got = launch.show_command(tmp_path)
+    assert got == ["/opt/momo/llama-server", "--model", "/opt/momo/m.gguf", "--port", "8091"]
+
+
+def test_launch_requires_a_momo_directory(monkeypatch):
+    monkeypatch.delenv("MOMO_DIR", raising=False)
+    r = subprocess.run([sys.executable, str(DATA / "distill_momo_launch.py"), "--dry-run"],
+                       capture_output=True, text=True)
+    assert r.returncode != 0
+    assert "--momo-dir" in r.stderr

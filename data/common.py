@@ -1,4 +1,5 @@
 """Shared helpers: paths, step timing, peak memory."""
+import resource
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -24,13 +25,13 @@ def rss_mb() -> float:
 
 
 def peak_rss_mb() -> float:
-    info = psutil.Process().memory_info()
-    return getattr(info, "peak_wset", info.rss) / 2**20
+    # ru_maxrss is in KiB on Linux.
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**10
 
 
 @contextmanager
 def timed(label: str):
-    """Print wall time, CPU time, mean cores used, and peak working set."""
+    """Print wall time, CPU time, mean cores used, and peak RSS."""
     proc = psutil.Process()
     t0 = time.perf_counter()
     c0 = proc.cpu_times()

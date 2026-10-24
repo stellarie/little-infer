@@ -3,33 +3,35 @@
 The plan for the retry says the persona must not reach the answers. `start-momo.sh`
 prints its exact command with `--show`; this tool copies that command, removes
 `--chat-template-file` and `--chat-template-kwargs`, and sets the port and the
-parallel slot count. Every other argument stays, and `~/momo/` is not edited.
+parallel slot count. Every other argument stays, and the momo directory is not edited.
+
+The momo directory comes from `--momo-dir` or the `MOMO_DIR` environment variable.
 
 The model's own chat template comes from the GGUF metadata, so removing the
 template file is what removes the persona.
 
-    uv run --project data python data/distill_momo_launch.py --dry-run
-    uv run --project data python data/distill_momo_launch.py --log data/raw/distill/momo-8093.log
+    uv run --project data python data/distill_momo_launch.py --momo-dir ~/momo --dry-run
+    MOMO_DIR=~/momo uv run --project data python data/distill_momo_launch.py \\
+        --log data/raw/distill/momo-8093.log
 """
 import argparse
+import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
 
-BASH = Path("C:/Program Files/Git/bin/bash.exe")
-MOMO = Path("C:/Users/Stella/momo")
 DROPPED = ("--chat-template-file", "--chat-template-kwargs")
 
 
-def show_command(bash=BASH, momo=MOMO) -> list:
+def show_command(momo: Path) -> list:
     """The command `start-momo.sh --show` prints, as an argument list."""
-    out = subprocess.run([str(bash), "-lc", f"cd /c/{'Users/Stella/momo'} && ./start-momo.sh --show"],
+    out = subprocess.run(["bash", "start-momo.sh", "--show"], cwd=momo,
                          capture_output=True, text=True, check=True).stdout
-    line = " ".join(out.split())
-    if not line:
+    command = shlex.split(out)
+    if not command:
         raise SystemExit("start-momo.sh --show printed nothing")
-    # shlex would eat the Windows backslashes, and no printed argument holds a space.
-    return [part.strip('"') for part in line.split(" ") if part.strip('"')]
+    return command
 
 
 def rewrite(args: list, port: int, parallel: int) -> list:
@@ -58,10 +60,15 @@ def main():
     ap.add_argument("--port", type=int, default=8093)
     ap.add_argument("--parallel", type=int, default=4)
     ap.add_argument("--log", type=Path, default=Path("data/raw/distill/momo-8093.log"))
+    ap.add_argument("--momo-dir", type=Path,
+                    default=Path(os.environ["MOMO_DIR"]) if "MOMO_DIR" in os.environ else None,
+                    help="directory that holds start-momo.sh (default: $MOMO_DIR)")
     ap.add_argument("--dry-run", action="store_true", help="print the command and exit")
     args = ap.parse_args()
+    if args.momo_dir is None:
+        ap.error("pass --momo-dir or set MOMO_DIR")
 
-    command = rewrite(show_command(), args.port, args.parallel)
+    command = rewrite(show_command(args.momo_dir.expanduser()), args.port, args.parallel)
     if "--chat-template-file" in command or "--chat-template-kwargs" in command:
         sys.exit("the persona flags survived the rewrite")
     if str(args.parallel) not in command or str(args.port) not in command:

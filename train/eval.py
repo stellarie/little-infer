@@ -52,7 +52,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", required=True, choices=["F", "T"])
     ap.add_argument("--model", default=None, help="default runs/<run>/model.pt")
-    ap.add_argument("--device", default="dml", choices=["dml", "cpu"])
+    ap.add_argument("--device", default="gpu", choices=["gpu", "cpu"])
     ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--subset", action="store_true")
     ap.add_argument("--samples", action="store_true")

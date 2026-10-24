@@ -1,11 +1,11 @@
 [project]
 name = "little-train"
 version = "0.1.0"
-description = "E1 ternary twin: littlest F and T training on torch-directml"
+description = "E1 ternary twin: littlest F and T training on PyTorch ROCm (Linux)"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "torch-directml==0.2.5.dev240914",
-    "torch==2.4.1",
+    "torch==2.9.1",
+    "pytorch-triton-rocm",
     "numpy<2",
     "psutil",
     "tokenizers",
@@ -14,6 +14,15 @@ dependencies = [
 
 [tool.uv]
 package = false
+
+[[tool.uv.index]]
+name = "pytorch-rocm"
+url = "https://download.pytorch.org/whl/rocm6.4"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-rocm" }
+pytorch-triton-rocm = { index = "pytorch-rocm" }
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

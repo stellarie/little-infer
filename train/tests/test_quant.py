@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 import torch
 
+from engine import get_device
 from quant import (BLOCK, act_quantize_int8, act_ste, round_to_f16,
                    ternary_dequantize, ternary_quantize, ternary_weight)
 
@@ -104,14 +105,13 @@ def test_round_to_f16_matches_numpy_half_including_ties():
     np.testing.assert_array_equal(got, want)
 
 
-def test_dml_quantizer_matches_cpu_quantizer():
-    # DirectML truncates float32 -> float16, which would shift about half the
-    # scales. Skipped when no DirectML device exists.
+def test_gpu_quantizer_matches_cpu_quantizer():
+    # A float32 -> float16 conversion that truncates would shift about half the
+    # scales. Skipped when no ROCm GPU is visible.
     try:
-        import torch_directml
-        dev = torch_directml.device()
-    except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"DirectML unavailable: {exc}")
+        dev = get_device("gpu")
+    except RuntimeError as exc:
+        pytest.skip(f"no ROCm GPU: {exc}")
     g = torch.Generator().manual_seed(3)
     w = torch.randn(2048, 256, generator=g) * 0.02
     codes_c, d_c = ternary_quantize(w)

@@ -84,6 +84,8 @@ def test_gemm_linear_rejects_non_cpu_and_wrong_dtype():
         GemmLinear.apply(torch.zeros(2, 5), torch.zeros(3, 4))
 
 
+@pytest.mark.skipif(not (BEST.exists() and (TOKENS / "train.bin").exists()),
+                    reason="runs/DISTILL3/best.pt or data/tokens is not in the tree")
 def test_grad_parity():
     """Acceptance item 2: every parameter gradient within relative error 1e-4."""
     x, y, m = _batch()
@@ -107,8 +109,8 @@ def _run(*args):
 
 
 def test_device_guard():
-    """Acceptance item 4: gemm with DirectML exits and names --device cpu."""
-    r = _run("--matmul", "gemm", "--device", "dml")
+    """Acceptance item 4: gemm with the GPU exits and names --device cpu."""
+    r = _run("--matmul", "gemm", "--device", "gpu")
     assert r.returncode != 0
     assert "--device cpu" in r.stdout + r.stderr
 

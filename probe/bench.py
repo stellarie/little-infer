@@ -22,9 +22,7 @@ UV = "uv"
 
 ENVS = {
     "cpu": PROBE,
-    "directml": PROBE / "envs" / "directml",
     "rocm": PROBE / "envs" / "rocm",
-    "ort": PROBE / "envs" / "ort",
 }
 
 # tag, env, backend, threads, extra worker args
@@ -34,19 +32,7 @@ CONFIGS = [
     ("cpu-t4", "cpu", "cpu", 4, []),
     ("cpu-t8", "cpu", "cpu", 8, []),
     ("cpu-t16", "cpu", "cpu", 16, []),
-    ("directml", "directml", "directml", 0, []),
-    ("directml-manual-adam", "directml", "directml", 0,
-     ["--optim", "manual"]),
-    ("directml-manual-adam-b32", "directml", "directml", 0,
-     ["--optim", "manual", "--batch", "32"]),
-    ("directml-fp16-infer", "directml", "directml", 0,
-     ["--optim", "manual", "--infer-dtype", "fp16"]),
     ("rocm", "rocm", "rocm", 0, []),
-    ("ort-dml", "ort", "ort-dml", 0, []),
-    ("ort-cpu-t1", "ort", "ort-cpu", 1, []),
-    ("ort-cpu-t2", "ort", "ort-cpu", 2, []),
-    ("ort-cpu-t4", "ort", "ort-cpu", 4, []),
-    ("ort-cpu-t8", "ort", "ort-cpu", 8, []),
 ]
 
 
@@ -62,10 +48,10 @@ def sync_env(env):
 
 def crash_site(err, code):
     """Name the innermost Python frame of a native crash."""
-    kind = "access violation" if "access violation" in err else "exit"
-    m = re.search(r'File "[^"]*[\\/]([^"\\/]+)", line (\d+) in (\S+)', err)
+    kind = "segmentation fault" if "Segmentation fault" in err else "exit"
+    m = re.search(r'File "[^"]*/([^"/]+)", line (\d+) in (\S+)', err)
     where = f"{m.group(3)} ({m.group(1)}:{m.group(2)})" if m else "worker"
-    return where, f"{kind}, exit code {code & 0xFFFFFFFF:#x}"
+    return where, f"{kind}, exit code {code}"
 
 
 def run_best(tag, env, backend, threads, extra, quick, timeout, runs):
@@ -98,7 +84,7 @@ def run_one(tag, env, backend, threads, extra, quick, timeout):
         out.unlink()
     cmd = [UV, "run", "--project", str(ENVS[env]), "python",
            str(PROBE / "worker.py"), "--backend", backend, "--tag", tag,
-           "--out", str(out), "--onnx-path", str(RAW / "probe.onnx")]
+           "--out", str(out)]
     cmd += extra
     if threads:
         cmd += ["--threads", str(threads)]
@@ -123,7 +109,7 @@ def run_one(tag, env, backend, threads, extra, quick, timeout):
     else:
         res = {"tag": tag, "backend": backend, "threads": threads,
                "status": "failed",
-               "error": f"worker exit {code:#x}: {err}"[-1200:],
+               "error": f"worker exit {code}: {err}"[-1200:],
                "first_failing_op": list(crash_site(err, code))}
     res["driver_wall_s"] = wall
     return res

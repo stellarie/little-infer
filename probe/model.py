@@ -2,7 +2,7 @@
 
 The model uses plain torch ops only: RMSNorm, RoPE, SwiGLU, manual attention.
 It avoids complex numbers, fused kernels, and in-place cache writes so that
-every backend, including DirectML and ONNX export, sees the same op set.
+every backend, CPU and ROCm included, sees the same op set.
 """
 from dataclasses import dataclass
 

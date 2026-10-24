@@ -162,8 +162,8 @@ def main():
                     choices=["SFT", "F", "F2", "DISTILL", "DISTILL2", "DISTILL3"])
     ap.add_argument("--model", default=None,
                     help="checkpoint to measure; default is train/runs/<run>/model.pt")
-    ap.add_argument("--device", default=None, choices=["dml", "cpu"],
-                    help="dml (default for torch) or cpu; gemm is CPU only")
+    ap.add_argument("--device", default=None, choices=["gpu", "cpu"],
+                    help="gpu (default for torch) or cpu; gemm is CPU only")
     ap.add_argument("--backend", default="torch", choices=["torch", "gemm"],
                     help="torch evaluation, or numpy plus little_gemm kernels "
                          "(one row at a time, so cap the rows)")
@@ -183,8 +183,8 @@ def main():
     ap.add_argument("--no-save", action="store_true")
     args = ap.parse_args()
 
-    device_name = args.device or ("cpu" if args.backend == "gemm" else "dml")
-    if args.backend == "gemm" and device_name == "dml":
+    device_name = args.device or ("cpu" if args.backend == "gemm" else "gpu")
+    if args.backend == "gemm" and device_name == "gpu":
         sys.exit("--backend gemm is CPU only; pass --device cpu or drop --device")
     if args.threads:
         torch.set_num_threads(args.threads)

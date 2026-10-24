@@ -8,10 +8,9 @@ Compares, on one thread:
 The tied LM head stays fp32 in both runs. It is counted in a separate row.
 One forward pass runs the 24 trunk matrices in layer order, so the weights
 cycle through the cache the way a decode step does. M=1 is decode. M=512 is prefill.
-CPU time comes from QueryProcessCycleTime, as in gemm/bench/benchlib.py.
+CPU time comes from CLOCK_PROCESS_CPUTIME_ID, as in gemm/bench/benchlib.py.
 """
 import argparse
-import ctypes
 import json
 import statistics
 import sys
@@ -30,26 +29,12 @@ from export_t2 import CaptureInputs, load_gemm, load_model  # noqa: E402
 
 
 class CpuClock:
-    """Process CPU seconds over all threads, calibrated on one busy thread."""
+    """Process CPU seconds over all threads, with nanosecond resolution."""
 
-    def __init__(self):
-        from ctypes import wintypes
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.GetCurrentProcess.restype = wintypes.HANDLE
-        k32.QueryProcessCycleTime.argtypes = [wintypes.HANDLE,
-                                              ctypes.POINTER(ctypes.c_ulonglong)]
-        self._k32, self._h, self._v = k32, k32.GetCurrentProcess(), ctypes.c_ulonglong()
-        c0, w0 = self._cycles(), time.perf_counter()
-        while time.perf_counter() - w0 < 0.4:
-            pass
-        self._rate = (self._cycles() - c0) / (time.perf_counter() - w0)
-
-    def _cycles(self):
-        self._k32.QueryProcessCycleTime(self._h, ctypes.byref(self._v))
-        return self._v.value
+    kind = "CLOCK_PROCESS_CPUTIME_ID"
 
     def now(self):
-        return self._cycles() / self._rate
+        return time.process_time()
 
 
 def real_cases(ig, model, tokens):
@@ -217,7 +202,7 @@ def main():
            "weights_bytes": {"trunk_f32": int(bytes_f32), "trunk_t2": int(bytes_t2),
                              "head_f32": int(bytes_head)},
            "machine_cpu_pct_before": load_before, "machine_cpu_pct_after": load_after,
-           "clock_ghz": round(clock._rate / 1e9, 3), "threads": 1,
+           "cpu_clock": clock.kind, "threads": 1,
            "ctypes_call_overhead_us": noop_cpu * 1e6,
            "torch": torch.__version__, "numpy": np.__version__,
            "f_model": args.f_model, "t_model": args.t_model}
