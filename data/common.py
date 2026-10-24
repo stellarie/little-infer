@@ -1,4 +1,6 @@
 """Shared helpers: paths, step timing, peak memory."""
+import os
+import re
 import resource
 import time
 from contextlib import contextmanager
@@ -6,11 +8,21 @@ from pathlib import Path
 
 import psutil
 
+
+def corpus_name() -> str:
+    """Return the LITTLE_CORPUS name, or "" for the legacy corpus."""
+    name = os.environ.get("LITTLE_CORPUS", "")
+    if name and not re.fullmatch(r"[a-z0-9_]+", name):
+        raise ValueError(f"LITTLE_CORPUS must match [a-z0-9_]+, got {name!r}")
+    return name
+
+
+CORPUS = corpus_name()
 DATA = Path(__file__).resolve().parent
 ROOT = DATA.parent
 RAW = DATA / "raw"
-TOKENS = DATA / "tokens"
-TOKENIZER_JSON = ROOT / "tokenizer" / "tokenizer.json"
+TOKENS = DATA / "tokens" / CORPUS
+TOKENIZER_JSON = ROOT / "tokenizer" / CORPUS / "tokenizer.json"
 REPO = "littlelearner/LittleCurriculum"
 VOCAB_SIZE = 8192
 SPECIALS = ["<|bos|>", "<|eos|>", "<|pad|>"]

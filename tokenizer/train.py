@@ -21,12 +21,12 @@ def texts(shard: int, batch_size: int = 4096):
         yield from batch.column(0).to_pylist()
 
 
-def build() -> tuple[Tokenizer, trainers.BpeTrainer]:
+def build(vocab_size: int = VOCAB_SIZE) -> tuple[Tokenizer, trainers.BpeTrainer]:
     tok = Tokenizer(models.BPE())
     tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
     tok.decoder = decoders.ByteLevel()
     trainer = trainers.BpeTrainer(
-        vocab_size=VOCAB_SIZE,
+        vocab_size=vocab_size,
         special_tokens=SPECIALS,
         initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
         show_progress=False,

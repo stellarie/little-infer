@@ -17,7 +17,7 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import BYTES_PER_TOKEN, CTX, TOKENIZER_JSON, bits_per_byte, run_dir  # noqa: E402
+from common import CTX, TOKENIZER_JSON, bits_per_byte, bytes_per_token, run_dir  # noqa: E402
 from data import chunk_count, open_tokens, val_subset  # noqa: E402
 from engine import evaluate, get_device, greedy  # noqa: E402
 from model import Config, Decoder  # noqa: E402
@@ -82,12 +82,12 @@ def main():
     res = {"run": args.run, "model": str(path), "step": ck.get("step"),
            "device": args.device, "split": split, "tokens": n_tok,
            "nats_per_token": nats, "bits_per_byte": bits_per_byte(nats),
-           "bytes_per_token": BYTES_PER_TOKEN, "eval_seconds": round(dt, 1)}
+           "bytes_per_token": bytes_per_token(), "eval_seconds": round(dt, 1)}
     print(f"run={args.run} split={split} device={args.device} step={ck.get('step')} "
           f"tokens={n_tok}")
     print(f"validation loss: {nats:.4f} nats per token, "
           f"{bits_per_byte(nats):.4f} bits per byte "
-          f"(at {BYTES_PER_TOKEN} bytes per token), {dt:.0f} s")
+          f"(at {bytes_per_token()} bytes per token), {dt:.0f} s")
     if args.samples:
         res["samples"] = sample_texts(model, device, args.n_new)
         for s in res["samples"]:

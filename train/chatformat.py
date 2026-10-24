@@ -14,14 +14,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import REPO, TOKENIZER_JSON  # noqa: E402
+from common import TOKENIZER_JSON  # noqa: E402
 
 USER_ID, ASSISTANT_ID, END_ID = 8192, 8193, 8194
 CHAT_VOCAB = 8200
 MASKED_FROM = 8195
 PAD_ID, EOS_ID = 2, 1
 CHAT_SPECIALS = ["<|user|>", "<|assistant|>", "<|end|>"]
-TOKENIZER_CHAT_JSON = REPO / "tokenizer" / "tokenizer-chat.json"
+TOKENIZER_CHAT_JSON = TOKENIZER_JSON.parent / "tokenizer-chat.json"
 
 
 def load_tokenizer(chat: bool = True):

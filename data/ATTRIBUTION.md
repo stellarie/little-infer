@@ -41,3 +41,24 @@ drops articles under 50 words.
 
 `data/raw/wiki/` and `data/tokens/wiki/` are ignored by git and stay local.
 Anyone who publishes them must keep this attribution.
+
+## English Wikipedia
+
+The wikien run pretrains on English Wikipedia text.
+
+- Dataset: simple-pretraining/wikipedia_chunked
+- Source: https://huggingface.co/datasets/simple-pretraining/wikipedia_chunked
+- Revision used: b409d5b1d662a2d68ba6191378a0f4be02424b8c
+- License: CC BY-SA 4.0 (Wikipedia article text). The dataset card names no
+  license of its own.
+- Upstream text: English Wikipedia, https://en.wikipedia.org
+- License text: https://creativecommons.org/licenses/by-sa/4.0/
+
+The dataset has one row per paragraph chunk. `data/wikien_prep.py` rebuilds each
+article from its chunks, cleans it with the `data/wiki_prep.py` cleaner, drops
+articles under 50 words and exact duplicates, and splits train and validation
+by a hash of the article `id`.
+
+`data/raw/wikien/`, `data/tokens/wikien/`, and `tokenizer/wikien/` are derived
+from the dataset. Anyone who publishes them must keep this attribution and the
+CC BY-SA 4.0 terms.
