@@ -139,7 +139,7 @@ class GemmLinear(torch.autograd.Function):
         _TIMERS["gemm_s"] += time.perf_counter() - t0
         ctx.save_for_backward(x, weight)
         ctx.x_shape = tuple(x.shape)
-        return torch.from_numpy(y).reshape(ctx.x_shape[:-1] + (n,))
+        return torch.from_numpy(y.reshape(ctx.x_shape[:-1] + (n,)))
 
     @staticmethod
     def backward(ctx, dy):

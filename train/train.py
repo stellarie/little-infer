@@ -1,9 +1,11 @@
 """Train littlest for E1. Run F is fp32. Run T is ternary QAT.
 
     uv run --project train python train/train.py --run F
-    uv run --project train python train/train.py --run T
-    uv run --project train python train/train.py --run T --smoke 20
+    uv run --project train python train/train.py --run T --matmul torch --device gpu
+    uv run --project train python train/train.py --run F --smoke 20
 
+The defaults are ``--device cpu --matmul gemm``. Run T is ternary and the gemm
+kernel needs a dense model, so run T needs ``--matmul torch``.
 Both runs use the same init seed, data seed, batch, schedule, and token budget.
 Only --run changes the forward pass.
 """
@@ -15,6 +17,8 @@ import time
 from pathlib import Path
 
 import numpy as np
+# vk_autograd preloads the system libdrm, which must happen before torch loads.
+import vk_autograd  # noqa: F401  # isort: skip
 import torch
 import torch.nn.functional as F
 
@@ -53,7 +57,7 @@ def cpu_state(model):
     return {k: v.detach().cpu() for k, v in model.state_dict().items()}
 
 
-def main():
+def build_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", required=True, choices=["F", "T"])
     ap.add_argument("--tokens", type=float, default=150e6)
@@ -76,15 +80,21 @@ def main():
                     help="torch CPU threads, and kernel threads for --matmul gemm; "
                          "default 2, or one per physical core for gemm")
     ap.add_argument("--eval-batch", type=int, default=16)
-    ap.add_argument("--device", default="gpu", choices=["gpu", "cpu"])
-    ap.add_argument("--matmul", default="torch", choices=["torch", "gemm"],
-                    help="linear layers on torch, or on the little_gemm f32 kernel (CPU only)")
+    ap.add_argument("--device", default="cpu", choices=["gpu", "cpu"],
+                    help="default cpu; gpu needs --matmul torch")
+    ap.add_argument("--matmul", default="gemm", choices=["torch", "gemm", "vk"],
+                    help="linear layers on the little_gemm f32 kernel (CPU only, default), "
+                         "or on torch; run T needs torch")
     ap.add_argument("--tag", default="", help="suffix for the run directory")
-    args = ap.parse_args()
+    return ap
 
-    if args.matmul == "gemm" and args.device != "cpu":
-        sys.exit(f"--matmul gemm needs --device cpu, not --device {args.device}; "
-                 f"the little_gemm kernels run on the CPU only")
+
+def main():
+    args = build_parser().parse_args()
+
+    if args.matmul in ("gemm", "vk") and args.device != "cpu":
+        sys.exit(f"--matmul {args.matmul} needs --device cpu, not --device {args.device}; "
+                 f"the kernels keep torch tensors on the host")
 
     if args.device == "cpu":
         # The first backward would otherwise start the ROCm runtime, about 6 s.

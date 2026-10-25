@@ -5,7 +5,12 @@ which limits forgetting. Loss covers the assistant text and its ``<|end|>``
 only. The chat rows carry a stored loss mask, so user tokens are never targets.
 
     uv run --project train python train/sft.py
-    uv run --project train python train/sft.py --smoke 20 --device cpu
+    uv run --project train python train/sft.py --smoke 20
+    uv run --project train python train/sft.py --resume
+
+The defaults are ``--device cpu --matmul gemm``. A GPU run needs
+``--device gpu --matmul torch``. ``--resume`` continues a crashed run from its
+``ckpt.pt`` and reaches the result of an uninterrupted run.
 """
 import argparse
 import json
@@ -16,6 +21,8 @@ import time
 from pathlib import Path
 
 import numpy as np
+# vk_autograd preloads the system libdrm, which must happen before torch loads.
+import vk_autograd  # noqa: F401  # isort: skip
 import torch
 import torch.nn.functional as F
 
@@ -99,6 +106,41 @@ class EpochOrder:
             out.extend(self.order[self.i:self.i + take].tolist())
             self.i += take
         return out
+
+    def state_dict(self) -> dict:
+        order = None if self.order is None else torch.from_numpy(self.order)
+        return {"order": order, "i": self.i, "rng": self.rng.bit_generator.state}
+
+    def load_state_dict(self, sd: dict):
+        order = sd["order"]
+        self.order = None if order is None else order.numpy()
+        self.i = sd["i"]
+        self.rng.bit_generator.state = sd["rng"]
+
+
+class DistillTrack:
+    """Distill validation history: best loss, previous loss, and count of rises."""
+
+    def __init__(self):
+        self.best, self.best_step, self.prev, self.rises = None, None, None, 0
+
+    def update(self, nats: float, step: int, gate_open: bool) -> bool:
+        """Record one validation; true when it is a new best inside the forgetting gate."""
+        improved = gate_open and (self.best is None or nats < self.best)
+        if improved:
+            self.best, self.best_step = nats, step
+        if self.prev is not None and nats > self.prev:
+            self.rises += 1
+        self.prev = nats
+        return improved
+
+    def state_dict(self) -> dict:
+        return dict(best=self.best, best_step=self.best_step, prev=self.prev,
+                    rises=self.rises)
+
+    def load_state_dict(self, sd: dict):
+        self.best, self.best_step = sd["best"], sd["best_step"]
+        self.prev, self.rises = sd["prev"], sd["rises"]
 
 
 def mixed_batch(chat_set: ChatSet, chat_rows, tokens, pre_rows, ctx: int = CTX):
@@ -188,7 +230,7 @@ def cpu_state(model):
     return {k: v.detach().cpu() for k, v in model.state_dict().items()}
 
 
-def main():
+def build_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", default="SFT")
     ap.add_argument("--init", default=None, help="default runs/F/model.pt")
@@ -226,9 +268,11 @@ def main():
     ap.add_argument("--forget-limit", type=float, default=0.10)
     ap.add_argument("--stop-on-distill-rise", type=int, default=0,
                     help="stop after this many rises of the distill validation loss; 0 disables")
-    ap.add_argument("--device", default="gpu", choices=["gpu", "cpu"])
-    ap.add_argument("--matmul", default="torch", choices=["torch", "gemm"],
-                    help="linear layers on torch, or on the little_gemm f32 kernel (CPU only)")
+    ap.add_argument("--device", default="cpu", choices=["gpu", "cpu"],
+                    help="default cpu; gpu needs --matmul torch")
+    ap.add_argument("--matmul", default="gemm", choices=["torch", "gemm", "vk"],
+                    help="linear layers on the little_gemm f32 kernel (CPU only, default), "
+                         "or on torch")
     ap.add_argument("--threads", type=int, default=None,
                     help="torch CPU threads, and kernel threads for --matmul gemm; "
                          "default 2, or one per physical core for gemm")
@@ -237,7 +281,14 @@ def main():
     ap.add_argument("--pause-min", type=float, default=5.0, help="rest length")
     ap.add_argument("--smoke", type=int, default=0,
                     help="run this many steps into runs/smoke_<run>")
-    args = ap.parse_args()
+    ap.add_argument("--resume", action="store_true",
+                    help="continue from ckpt.pt in the run dir; "
+                         "the other flags must match the first launch")
+    return ap
+
+
+def main():
+    args = build_parser().parse_args()
 
     if args.device == "cpu":
         # The first backward would otherwise start the ROCm runtime, about 6 s.
@@ -251,21 +302,27 @@ def main():
     accum = args.batch // args.micro
     if args.pretrain_extra and not args.distill_frac:
         sys.exit("--pretrain-extra belongs to the three-way mix; add --distill-frac")
-    if args.matmul == "gemm" and args.device != "cpu":
-        sys.exit(f"--matmul gemm needs --device cpu, not --device {args.device}; "
-                 f"the little_gemm kernels run on the CPU only")
+    if args.matmul in ("gemm", "vk") and args.device != "cpu":
+        sys.exit(f"--matmul {args.matmul} needs --device cpu, not --device {args.device}; "
+                 f"the kernels keep torch tensors on the host")
 
     init = Path(args.init) if args.init else RUNS / "F" / "model.pt"
     out = Path(args.out) if args.out else run_dir(args.run, bool(args.smoke))
     out.mkdir(parents=True, exist_ok=True)
-    if (out / "log.jsonl").exists():
-        sys.exit(f"{out}/log.jsonl exists; remove the run dir for a fresh run")
+    ckpt_path = out / "ckpt.pt"
+    resuming = args.resume and ckpt_path.exists()
+    if args.resume and not resuming and (out / "log.jsonl").exists():
+        sys.exit(f"{out}/log.jsonl exists but {ckpt_path} does not; "
+                 f"nothing to resume, remove the run dir for a fresh run")
+    if not args.resume and (ckpt_path.exists() or (out / "log.jsonl").exists()):
+        sys.exit(f"{out} holds a run; pass --resume or remove the run dir")
     device = get_device(args.device)
     breaks = Breaks(args.pause_every_min * 60, args.pause_min * 60)
 
     ck = torch.load(init, map_location="cpu")
     model = Decoder(Config(**ck["config"]))
     model.load_state_dict(ck["state_dict"])
+    resume_ck = torch.load(ckpt_path, map_location="cpu") if resuming else None
     try:
         set_matmul(args.matmul, model)
     except ValueError as exc:
@@ -274,6 +331,8 @@ def main():
     if args.matmul == "gemm":
         gemm_autograd.keep_memory()
     chat.resize_embedding(model)
+    if resume_ck is not None:
+        model.load_state_dict(resume_ck["state_dict"])
     model = model.to(device)
     params = list(model.parameters())
     opt = ManualAdamW(model.param_groups(args.wd), args.lr, betas=(0.9, 0.95))
@@ -338,17 +397,48 @@ def main():
         return evaluate(model, tokens, val_ids, device, batch=args.eval_batch, ctx=CTX)
 
     t0 = time.perf_counter()
-    pre_base = pretrain_val()
-    chat_base = chat_val_loss(model, chat_val, device, args.eval_batch)
-    dis_base = (chat_val_loss(model, distill_val, device, args.eval_batch)
-                if distill_val is not None else None)
+    start = 0
+    target_tokens = 0
     lr_peak = args.lr
     lr_reduced = False
-    dis_prev = None
-    dis_rises = 0
-    best_dis = None
-    best_step = None
+    track = DistillTrack()
     stopped_at = None
+    if resume_ck is None:
+        pre_base = pretrain_val()
+        chat_base = chat_val_loss(model, chat_val, device, args.eval_batch)
+        dis_base = (chat_val_loss(model, distill_val, device, args.eval_batch)
+                    if distill_val is not None else None)
+    else:
+        start = resume_ck["step"]
+        if resume_ck.get("total_steps", total) != total or start > total:
+            sys.exit(f"{ckpt_path} is at step {start} of {resume_ck.get('total_steps')}; "
+                     f"this launch runs {total} steps; the schedule must match")
+        opt.load_state_dict(resume_ck["opt"])
+        lr_peak, lr_reduced = resume_ck["lr_peak"], resume_ck["lr_reduced"]
+        # The baselines belong to the first launch; the model has moved since.
+        pre_base = resume_ck["pretrain_val_base"]
+        chat_base = resume_ck.get("chat_val_base")
+        dis_base = resume_ck.get("distill_val_base")
+        target_tokens = resume_ck.get("target_tokens", 0)
+        if "track" in resume_ck:
+            track.load_state_dict(resume_ck["track"])
+        orders = {"chat": order, "pre": pre_order, "pre_extra": pre_order2,
+                  "distill": dis_order}
+        saved = resume_ck.get("orders")
+        if saved is not None:
+            for name, o in orders.items():
+                if o is not None:
+                    o.load_state_dict(saved[name])
+        else:
+            # A checkpoint from before --resume: replay the draws it consumed.
+            for _ in range(start):
+                order.take(n_chat)
+                pre_order.take(n_pre)
+                if pre_order2 is not None:
+                    pre_order2.take(n_pre_extra)
+                if dis_order is not None:
+                    dis_order.take(n_dis)
+        print(f"resumed {ckpt_path} at step {start}", flush=True)
 
     def emit(rec):
         rec["time"] = time.strftime("%Y-%m-%dT%H:%M:%S")
@@ -367,7 +457,7 @@ def main():
           "pretrain_tokens": int(len(tokens)), "batch": args.batch, "micro": args.micro,
           "chat_rows": n_chat, "distill_rows": n_dis, "pretrain_rows": n_pre, "epochs": args.epochs,
           "pretrain_extra": args.pretrain_extra, "pretrain_extra_rows": n_pre_extra,
-          "total_steps": total, "epochs_run": round(total * n_chat / chat_pool, 4), "lr": lr_peak, "lr_floor": args.lr_floor,
+          "total_steps": total, "start_step": start, "epochs_run": round(total * n_chat / chat_pool, 4), "lr": lr_peak, "lr_floor": args.lr_floor,
           "warmup": args.warmup, "wd": args.wd, "clip": args.clip,
           "betas": [0.9, 0.95], "data_seed": args.data_seed,
           "val_subset_tokens": int(len(val_ids) * CTX), "device": args.device,
@@ -383,13 +473,22 @@ def main():
     gpu = GpuSampler()
     win = Window()
     losses, gnorms, cpu_acc, gpu_acc = [], [], [], []
-    target_tokens = 0
     peak_rss = 0.0
     t_train = 0.0
     model.train()
     gemm_seen = gemm_autograd.timers()
 
-    for step in range(total):
+    def resume_state(done):
+        return {"step": done, "config": model.cfg.dict(), "state_dict": cpu_state(model),
+                "opt": opt.state_dict(), "lr_peak": lr_peak, "lr_reduced": lr_reduced,
+                "pretrain_val_base": pre_base, "chat_val_base": chat_base,
+                "distill_val_base": dis_base, "total_steps": total,
+                "target_tokens": target_tokens, "track": track.state_dict(),
+                "orders": {"chat": order.state_dict(), "pre": pre_order.state_dict(),
+                           "pre_extra": None if pre_order2 is None else pre_order2.state_dict(),
+                           "distill": None if dis_order is None else dis_order.state_dict()}}
+
+    for step in range(start, total):
         opt.lr = cosine_lr(step, total, lr_peak, args.lr_floor, args.warmup)
         chat_rows = order.take(n_chat)
         if chat_keep is not None:
@@ -407,8 +506,9 @@ def main():
         opt.zero_grad()
         step_loss = None
         for i in range(0, args.batch, args.micro):
-            logits = model(x[i:i + args.micro].to(device))
-            chat.mask_logits(logits, -1e9)
+            # The gemm head returns a view made inside a custom Function.
+            # Autograd forbids an in-place edit of it, so edit a copy.
+            logits = chat.mask_logits(model(x[i:i + args.micro].to(device)), -1e9)
             loss = masked_loss(logits, y[i:i + args.micro].to(device),
                                m[i:i + args.micro].to(device)) / accum
             loss.backward()
@@ -420,7 +520,7 @@ def main():
         step_loss.cpu()
 
         done = step + 1
-        if done == 20 and not gpu.running:
+        if done == max(20, start + 1) and not gpu.running:
             gpu.start()
         if done % args.log_every == 0 or done == total:
             lv = torch.stack(losses).float().cpu().numpy()
@@ -467,37 +567,29 @@ def main():
                 emit({"event": "lr_reduced", "step": done, "pretrain_delta": round(pre_now - pre_base, 4),
                       "reason": f"pretraining loss rose more than {args.forget_limit} nats",
                       "new_lr_peak": lr_peak})
-            if dis_now is not None and pre_now - pre_base <= args.forget_limit:
-                if best_dis is None or dis_now < best_dis:
-                    best_dis, best_step = dis_now, done
+            if dis_now is not None:
+                gate_open = pre_now - pre_base <= args.forget_limit
+                if track.update(dis_now, done, gate_open):
                     save_atomic({"step": done, "config": model.cfg.dict(),
                                  "state_dict": cpu_state(model), "distill_val_nats": dis_now,
                                  "pretrain_delta": pre_now - pre_base}, out / "best.pt")
                     emit({"event": "best", "step": done, "distill_nats": round(dis_now, 4),
                           "pretrain_delta": round(pre_now - pre_base, 4)})
-            if dis_now is not None:
-                if dis_prev is not None and dis_now > dis_prev:
-                    dis_rises += 1
-                dis_prev = dis_now
-                if args.stop_on_distill_rise and dis_rises >= args.stop_on_distill_rise:
+                if args.stop_on_distill_rise and track.rises >= args.stop_on_distill_rise:
                     emit({"event": "early_stop", "step": done, "distill_nats": round(dis_now, 4),
-                          "rises": dis_rises, "best_step": best_step})
+                          "rises": track.rises, "best_step": track.best_step})
                     stopped_at = done
                     break
             win.mark()
 
         if done % args.ckpt_every == 0 or done == total:
-            save_atomic({"step": done, "config": model.cfg.dict(), "state_dict": cpu_state(model),
-                         "opt": opt.state_dict(), "lr_peak": lr_peak, "lr_reduced": lr_reduced,
-                         "pretrain_val_base": pre_base}, out / "ckpt.pt")
+            save_atomic(resume_state(done), ckpt_path)
             win.mark()
 
         if breaks.due():
             wall, _, _ = win.read()
             t_train += wall
-            save_atomic({"step": done, "config": model.cfg.dict(), "state_dict": cpu_state(model),
-                         "opt": opt.state_dict(), "lr_peak": lr_peak, "lr_reduced": lr_reduced,
-                         "pretrain_val_base": pre_base}, out / "ckpt.pt")
+            save_atomic(resume_state(done), ckpt_path)
             emit({"event": "pause", "step": done, "train_s": round(t_train, 1),
                   "break_s": breaks.for_s})
             breaks.take()
@@ -523,7 +615,8 @@ def main():
                "breaks": {"every_s": breaks.every_s, "for_s": breaks.for_s,
                           "taken": breaks.taken},
                "wall_s": round(wall_total, 1), "train_s": round(t_train, 1),
-               "tok_s_mean": round(total * args.batch * CTX / t_train, 1) if t_train else None,
+               "tok_s_mean": (round((total - start) * args.batch * CTX / t_train, 1)
+                              if t_train else None),
                "cpu_cores_mean": round(float(np.mean(cpu_acc)), 2) if cpu_acc else None,
                "gpu_pct_mean": round(float(np.mean(gpu_acc)), 1) if gpu_acc else None,
                "peak_rss_mb": peak_rss,
@@ -535,8 +628,8 @@ def main():
                "distill_val_base": None if dis_base is None else round(dis_base, 4),
                "distill_val_final": None if final_dis is None else round(final_dis, 4),
                "lr_peak": lr_peak, "lr_reduced": lr_reduced,
-               "stopped_at": stopped_at, "best_step": best_step,
-               "best_distill_nats": None if best_dis is None else round(best_dis, 4)}
+               "stopped_at": stopped_at, "best_step": track.best_step,
+               "best_distill_nats": None if track.best is None else round(track.best, 4)}
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
     emit({"event": "summary", **summary})
 

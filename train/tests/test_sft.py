@@ -10,6 +10,7 @@ import torch.nn.functional as F
 
 import chatformat as fmt
 import sft
+import train as train_script
 from model import Config, Decoder
 
 TRAIN = Path(__file__).resolve().parents[1]
@@ -290,3 +291,50 @@ def test_distill_run_keeps_the_best_checkpoint_inside_the_limit(tok, tmp_path):
     assert summary["best_distill_nats"] is not None
     events = [json.loads(line)["event"] for line in (out / "log.jsonl").read_text().splitlines()]
     assert "best" in events and "val" in events
+
+
+@pytest.mark.parametrize("script", [sft, train_script], ids=["sft", "train"])
+def test_both_scripts_default_to_cpu_and_the_gemm_kernel(script):
+    """Acceptance 5: the own-kernel CPU path is what a bare command runs."""
+    base = ["--run", "F"] if script is train_script else []
+    args = script.build_parser().parse_args(base)
+    assert (args.device, args.matmul) == ("cpu", "gemm")
+    forced = script.build_parser().parse_args([*base, "--device", "gpu", "--matmul", "torch"])
+    assert (forced.device, forced.matmul) == ("gpu", "torch")
+
+
+@pytest.mark.parametrize("script", ["sft.py", "train.py"])
+def test_gpu_with_the_default_matmul_exits_naming_the_cpu_device(script, tmp_path):
+    """Acceptance 6: the new default cannot start a GPU run by accident."""
+    base = ["--run", "F"] if script == "train.py" else ["--out", str(tmp_path / "o")]
+    run = subprocess.run([sys.executable, str(TRAIN / script), *base, "--device", "gpu"],
+                         cwd=TRAIN.parent, capture_output=True, text=True)
+    assert run.returncode != 0
+    assert "gemm needs --device cpu" in run.stdout + run.stderr
+    assert not (tmp_path / "o").exists(), "the guard fires before any run dir exists"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a ROCm GPU")
+def test_gpu_with_torch_matmul_still_trains(tok, tmp_path):
+    """Acceptance 6: the GPU path survives the default change."""
+    pairs = [(f"question {i}", f"answer {i}") for i in range(6)]
+    write_chat_set(tmp_path / "c", tok, pairs, split="train")
+    write_chat_set(tmp_path / "c", tok, pairs[:2], split="val")
+    pre = tmp_path / "pre.bin"
+    rng = np.random.default_rng(0)
+    pre.write_bytes(rng.integers(0, 8192, size=96 * 513, dtype=np.uint16).tobytes())
+    torch.manual_seed(0)
+    init = tmp_path / "init.pt"
+    torch.save({"step": 0, "config": BASE,
+                "state_dict": Decoder(Config(**BASE)).state_dict()}, init)
+    out = tmp_path / "out"
+    cmd = [sys.executable, str(TRAIN / "sft.py"), "--init", str(init),
+           "--chat-dir", str(tmp_path / "c"), "--pretrain", str(pre), "--out", str(out),
+           "--smoke", "2", "--device", "gpu", "--matmul", "torch", "--batch", "4",
+           "--micro", "2", "--val-every", "2", "--ckpt-every", "2", "--log-every", "1",
+           "--val-subset-tokens", "4096", "--warmup", "1"]
+    run = subprocess.run(cmd, cwd=TRAIN.parent, capture_output=True, text=True)
+    assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
+    config = json.loads((out / "log.jsonl").read_text().splitlines()[0])
+    assert (config["device"], config["matmul"]) == ("gpu", "torch")
+    assert json.loads((out / "summary.json").read_text())["steps"] == 2
