@@ -229,7 +229,9 @@ def main():
     ap.add_argument("--device", default="gpu", choices=["gpu", "cpu"])
     ap.add_argument("--matmul", default="torch", choices=["torch", "gemm"],
                     help="linear layers on torch, or on the little_gemm f32 kernel (CPU only)")
-    ap.add_argument("--threads", type=int, default=2)
+    ap.add_argument("--threads", type=int, default=None,
+                    help="torch CPU threads, and kernel threads for --matmul gemm; "
+                         "default 2, or one per physical core for gemm")
     ap.add_argument("--pause-every-min", type=float, default=0.0,
                     help="rest after this many minutes of training; 0 disables")
     ap.add_argument("--pause-min", type=float, default=5.0, help="rest length")
@@ -237,6 +239,11 @@ def main():
                     help="run this many steps into runs/smoke_<run>")
     args = ap.parse_args()
 
+    if args.device == "cpu":
+        # The first backward would otherwise start the ROCm runtime, about 6 s.
+        os.environ.setdefault("HIP_VISIBLE_DEVICES", "-1")
+    if args.threads is None:
+        args.threads = gemm_autograd.default_threads(args.matmul)
     if args.threads:
         torch.set_num_threads(args.threads)
     if args.batch % args.micro:
@@ -264,6 +271,8 @@ def main():
     except ValueError as exc:
         sys.exit(str(exc))
     gemm_autograd.set_threads(args.threads)
+    if args.matmul == "gemm":
+        gemm_autograd.keep_memory()
     chat.resize_embedding(model)
     model = model.to(device)
     params = list(model.parameters())

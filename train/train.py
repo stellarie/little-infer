@@ -72,8 +72,9 @@ def main():
     ap.add_argument("--smoke", type=int, default=0,
                     help="run this many steps into runs/smoke_<run>")
     ap.add_argument("--resume", action="store_true")
-    ap.add_argument("--threads", type=int, default=2,
-                    help="torch CPU threads; the GPU path needs few, more only add CPU cost")
+    ap.add_argument("--threads", type=int, default=None,
+                    help="torch CPU threads, and kernel threads for --matmul gemm; "
+                         "default 2, or one per physical core for gemm")
     ap.add_argument("--eval-batch", type=int, default=16)
     ap.add_argument("--device", default="gpu", choices=["gpu", "cpu"])
     ap.add_argument("--matmul", default="torch", choices=["torch", "gemm"],
@@ -85,6 +86,11 @@ def main():
         sys.exit(f"--matmul gemm needs --device cpu, not --device {args.device}; "
                  f"the little_gemm kernels run on the CPU only")
 
+    if args.device == "cpu":
+        # The first backward would otherwise start the ROCm runtime, about 6 s.
+        os.environ.setdefault("HIP_VISIBLE_DEVICES", "-1")
+    if args.threads is None:
+        args.threads = gemm_autograd.default_threads(args.matmul)
     if args.threads:
         torch.set_num_threads(args.threads)
     out = run_dir(args.run, bool(args.smoke))
@@ -106,6 +112,8 @@ def main():
     except ValueError as exc:
         sys.exit(str(exc))
     gemm_autograd.set_threads(args.threads)
+    if args.matmul == "gemm":
+        gemm_autograd.keep_memory()
     params = list(model.parameters())
     opt = ManualAdamW(model.param_groups(args.wd), args.lr, betas=(0.9, 0.95))
 

@@ -103,6 +103,67 @@ def test_grad_parity():
     assert worst < 1e-4, f"worst relative error {worst:.3e} at {worst_name}"
 
 
+def _tokens_batch(vocab, rows, length, seed):
+    g = torch.Generator().manual_seed(seed)
+    return torch.randint(0, vocab, (rows, length + 1), generator=g)
+
+
+def _rel_errors(want, got):
+    return {name: (got[name] - w).norm().item() / max(w.norm().item(), 1e-30)
+            for name, w in want.items()}
+
+
+def test_f_config_grad_parity():
+    """Acceptance item 2: run F config, every parameter gradient within 1e-4.
+
+    Catches a wrong transpose, a stale pack, and a wrong tied-head gradient.
+    The embedding gradient sums the lookup path and the head path.
+    """
+    b = _tokens_batch(M.Config().vocab_size, 4, 511, 7)
+    grads = {}
+    for kind in ("torch", "gemm"):
+        torch.manual_seed(0)
+        model = M.Decoder(M.Config())
+        M.set_matmul(kind, model)
+        loss = torch.nn.functional.cross_entropy(
+            model(b[:, :-1]).reshape(-1, model.cfg.vocab_size), b[:, 1:].reshape(-1))
+        loss.backward()
+        grads[kind] = (float(loss.detach()), {n: p.grad.clone() for n, p in model.named_parameters()})
+    assert abs(grads["gemm"][0] - grads["torch"][0]) < 1e-4
+    errs = _rel_errors(grads["torch"][1], grads["gemm"][1])
+    worst = max(errs, key=errs.get)
+    assert errs[worst] < 1e-4, f"worst relative error {errs[worst]:.3e} at {worst}"
+
+
+def test_loss_tracks_torch_across_optimizer_steps():
+    """Catches a packed weight that survives an optimizer step.
+
+    A stale pack leaves the forward on the old weights, so the loss path splits
+    from torch after the first update.
+    """
+    from optim import ManualAdamW
+    cfg = M.Config(vocab_size=512, hidden=64, n_layers=2, n_heads=4, n_kv_heads=1,
+                   ffn=128, ctx=64)
+    b = _tokens_batch(cfg.vocab_size, 4, 63, 3)
+    losses = {}
+    for kind in ("torch", "gemm"):
+        torch.manual_seed(0)
+        model = M.Decoder(cfg)
+        M.set_matmul(kind, model)
+        opt = ManualAdamW(model.param_groups(0.1), 3e-2)
+        run = []
+        for _ in range(6):
+            opt.zero_grad()
+            loss = torch.nn.functional.cross_entropy(
+                model(b[:, :-1]).reshape(-1, cfg.vocab_size), b[:, 1:].reshape(-1))
+            loss.backward()
+            opt.step()
+            run.append(float(loss.detach()))
+        losses[kind] = run
+    assert losses["torch"][-1] < losses["torch"][0] - 0.2
+    np.testing.assert_allclose(losses["gemm"], losses["torch"], rtol=1e-4)
+
+
 def _run(*args):
     return subprocess.run([sys.executable, str(TRAIN / "sft.py"), *args],
                           cwd=TRAIN.parent, capture_output=True, text=True)

@@ -4,7 +4,8 @@ Config "ternary=False" is run F (fp32 weights). Config "ternary=True" is run T:
 the attention and FFN matrices run through the ternary and int8 quantizers in
 the forward pass. The embedding, the tied head, and the norms stay fp32.
 Plain torch ops. ``set_matmul("gemm")`` sends the four linear layers of each
-block to the little_gemm CPU kernel instead, which is a CPU-only path.
+block and the tied head to the little_gemm CPU kernel instead, which is a
+CPU-only path.
 """
 import math
 from dataclasses import asdict, dataclass
@@ -180,7 +181,10 @@ class Decoder(nn.Module):
         x = self.embed(tokens)
         for blk in self.blocks:
             x = blk(x, cos, sin)
-        return self.norm(x) @ self.embed.weight.t()
+        x = self.norm(x)
+        if MATMUL == "gemm":
+            return GemmLinear.apply(x, self.embed.weight)
+        return x @ self.embed.weight.t()
 
     def param_groups(self, weight_decay):
         """Decay matrices and the embedding. Skip the norm gains."""
