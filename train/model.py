@@ -5,11 +5,13 @@ the attention and FFN matrices run through the ternary and int8 quantizers in
 the forward pass. The embedding, the tied head, and the norms stay fp32.
 Plain torch ops. ``set_matmul("gemm")`` sends the four linear layers of each
 block and the tied head to the little_gemm CPU kernel instead, which is a
-CPU-only path.
+CPU-only path. ``set_matmul("vk")`` sends them to the little_vk GPU kernels.
 """
 import math
 from dataclasses import asdict, dataclass
 
+# vk_autograd preloads the system libdrm, which must happen before torch loads.
+from vk_autograd import VkLinear  # isort: skip
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -18,7 +20,7 @@ from gemm_autograd import GemmLinear
 from quant import act_ste, ternary_weight
 
 MATMUL = "torch"
-MATMUL_KINDS = ("torch", "gemm")
+MATMUL_KINDS = ("torch", "gemm", "vk")
 
 
 def set_matmul(kind, model=None):
@@ -29,8 +31,8 @@ def set_matmul(kind, model=None):
     global MATMUL
     if kind not in MATMUL_KINDS:
         raise ValueError(f"unknown matmul {kind!r}; expected one of {MATMUL_KINDS}")
-    if kind == "gemm" and model is not None and model.cfg.ternary:
-        raise ValueError("gemm training needs a dense model; ternary training stays on torch")
+    if kind in ("gemm", "vk") and model is not None and model.cfg.ternary:
+        raise ValueError(f"{kind} training needs a dense model; ternary training stays on torch")
     MATMUL = kind
 
 
@@ -74,6 +76,8 @@ class QuantLinear(nn.Module):
         if not self.ternary:
             if MATMUL == "gemm":
                 return GemmLinear.apply(x, self.weight)
+            if MATMUL == "vk":
+                return VkLinear.apply(x, self.weight)
             return F.linear(x, self.weight)
         return F.linear(act_ste(x), ternary_weight(self.weight))
 
@@ -184,6 +188,8 @@ class Decoder(nn.Module):
         x = self.norm(x)
         if MATMUL == "gemm":
             return GemmLinear.apply(x, self.embed.weight)
+        if MATMUL == "vk":
+            return VkLinear.apply(x, self.embed.weight)
         return x @ self.embed.weight.t()
 
     def param_groups(self, weight_decay):
