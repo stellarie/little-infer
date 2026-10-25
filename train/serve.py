@@ -11,8 +11,9 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 
+# backend preloads the system libdrm, so it comes before torch.
+import backend as backend_mod
 import torch
 
 import chat
@@ -23,16 +24,25 @@ EOS = 1
 RUNS = ("F", "T", "SFT", "DISTILL", "F2")
 CHAT_RUNS = ("SFT", "DISTILL")  # runs with the chat tokenizer and the chat template
 TEMP_MIN, TEMP_MAX = 0.05, 1.5
+# Top-1 agreement with torch, run F, 2000 val positions:
+# gemm f32 1.0000, gemm q8 0.9935, vk f32 1.0000, vk q8 0.9675.
+# A format is the default when agreement is 0.98 or more.
+DEFAULT_QUANT = {"gemm": "q8", "vk": "f32"}
 
 
 def load_model(run: str, device: str = "cpu"):
     """Model and tokenizer of one run. SFT gets 8200 rows and the chat tokenizer."""
-    path = Path(__file__).parent / "runs" / run / "model.pt"
+    path = backend_mod.run_path(run)
     if run in CHAT_RUNS:
         model, tok, _ = chat.load_chat_model(path, device)
         return model, tok
     model, _ = load_run(path, device)
     return model, cf.load_tokenizer(False)
+
+
+def resolve_quant(backend, quant):
+    """The weight format to load: the flag, or the default of the backend."""
+    return quant or DEFAULT_QUANT.get(backend, "f32")
 
 
 def last_user_text(messages):
@@ -68,8 +78,8 @@ class Server:
         self.backend = backend
         self.impl = None
         if backend != "torch":
-            import backend as backend_mod
-            self.impl = backend_mod.load(run, quant, threads, model=model)
+            self.impl = backend_mod.load(run, backend_mod.kind_for(backend, quant), threads,
+                                         model=model)
         self.name = f"littlest-{run}"
         self.max_new, self.temp, self.top_p = max_new, temp, top_p
         self.min_p, self.rep_penalty, self.rep_window = min_p, rep_penalty, rep_window
@@ -196,23 +206,26 @@ def build_parser():
     ap.add_argument("--min-p", type=float, default=0.05)
     ap.add_argument("--rep-penalty", type=float, default=1.1)
     ap.add_argument("--rep-window", type=int, default=64)
-    ap.add_argument("--backend", default="torch", choices=["torch", "gemm"],
-                    help="torch decoding, or numpy plus little_gemm kernels")
-    ap.add_argument("--quant", default="f32", choices=["f32", "q8", "t2"],
-                    help="weight format for --backend gemm")
+    ap.add_argument("--backend", default="gemm", choices=["torch", "gemm", "vk"],
+                    help="torch decoding, numpy plus little_gemm on the CPU, "
+                         "or numpy plus little_vk on the GPU")
+    ap.add_argument("--quant", default=None, choices=["f32", "q8", "t2"],
+                    help="weight format for --backend gemm and vk; "
+                         "default q8 for gemm and f32 for vk")
     ap.add_argument("--threads", type=int, default=4,
-                    help="threads for the backend; the gemm backend uses 1 per call by default")
+                    help="threads for torch and gemm; the vk backend ignores it")
     return ap
 
 
 def main():
     a = build_parser().parse_args()
     model, tok = load_model(a.run)
+    quant = resolve_quant(a.backend, a.quant)
     srv = Server(a.run, model, tok, a.max_new, a.temp, a.top_p, min_p=a.min_p,
                  rep_penalty=a.rep_penalty, rep_window=a.rep_window,
-                 backend=a.backend, quant=a.quant, threads=a.threads)
+                 backend=a.backend, quant=quant, threads=a.threads)
     print(f"[serve] {srv.name} on http://127.0.0.1:{a.port}/v1 "
-          f"backend={a.backend} quant={a.quant}", flush=True)
+          f"backend={a.backend} quant={quant}", flush=True)
     ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(srv)).serve_forever()
 
 

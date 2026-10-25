@@ -4,10 +4,12 @@ import threading
 from http.server import ThreadingHTTPServer
 
 import pytest
+
+# serve loads backend first, which preloads the libdrm that Vulkan needs. torch follows.
+import serve
 import torch
 
 import chatformat as fmt
-import serve
 from model import Config, Decoder
 
 TINY = dict(vocab_size=fmt.CHAT_VOCAB, hidden=64, n_layers=2, n_heads=4, n_kv_heads=1,
@@ -160,3 +162,68 @@ def test_post_passes_the_clamped_request_sampling(live_server, monkeypatch):
     assert status == 200
     assert json.loads(data)["choices"][0]["message"]["content"] == "ok"
     assert seen["args"] == (5, 1.5, 0.6)
+
+
+def test_backend_flag_defaults_to_gemm_and_accepts_vk():
+    assert serve.build_parser().parse_args([]).backend == "gemm"
+    for name in ("torch", "gemm", "vk"):
+        assert serve.build_parser().parse_args(["--backend", name]).backend == name
+    with pytest.raises(SystemExit):
+        serve.build_parser().parse_args(["--backend", "cuda"])
+
+
+def test_default_quant_is_the_format_that_kept_agreement():
+    assert serve.resolve_quant("gemm", None) == "q8"
+    assert serve.resolve_quant("vk", None) == "f32"
+    assert serve.resolve_quant("gemm", "f32") == "f32"
+    assert serve.resolve_quant("vk", "t2") == "t2"
+
+
+@pytest.mark.parametrize("backend,quant,kind", [
+    ("gemm", "q8", "q8"), ("vk", "f32", "vk"), ("vk", "q8", "vk-q8"), ("vk", "t2", "vk-t2")])
+def test_server_asks_the_loader_for_the_matching_kind(monkeypatch, backend, quant, kind):
+    seen = {}
+
+    def fake_load(run, kind, threads, model=None):
+        seen.update(run=run, kind=kind)
+        return object()
+
+    monkeypatch.setattr(serve.backend_mod, "load", fake_load)
+    torch.manual_seed(0)
+    model = Decoder(Config(**TINY)).eval()
+    serve.Server("SFT", model, fmt.load_tokenizer(True), max_new=8, temp=0.8, top_p=0.9,
+                 backend=backend, quant=quant)
+    assert seen == {"run": "SFT", "kind": kind}
+
+
+def vk_or_skip():
+    backend = serve.backend_mod
+    try:
+        lv = backend._load_little_vk()
+    except ModuleNotFoundError as e:
+        pytest.skip(f"little_vk is not importable: {e}")
+    try:
+        lv.Ctx().close()
+    except lv.VkError as e:
+        pytest.skip(f"no usable Vulkan device: {e} (torch before backend also causes this)")
+
+
+@pytest.mark.parametrize("name", ["gemm", "vk"])
+def test_kernel_backend_replies_like_torch_for_the_same_seed(name):
+    """The server reply, not only the logits, must survive the backend swap."""
+    if name == "vk":
+        vk_or_skip()
+    torch.manual_seed(0)
+    model = Decoder(Config(**TINY)).eval()
+    tok = fmt.load_tokenizer(True)
+    msgs = [{"role": "user", "content": "Hi there"}]
+    ref = serve.Server("SFT", model, tok, max_new=12, temp=0.8, top_p=0.9, seed=3)
+    srv = serve.Server("SFT", model, tok, max_new=12, temp=0.8, top_p=0.9, seed=3,
+                       backend=name, quant="f32")
+    try:
+        want = "".join(ref.generate(msgs, 12))
+        got = "".join(srv.generate(msgs, 12))
+    finally:
+        if hasattr(srv.impl, "close"):
+            srv.impl.close()
+    assert want and got == want

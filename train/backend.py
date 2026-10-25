@@ -1,30 +1,49 @@
-"""Backends for the chat server: torch today, little_gemm kernels for the CPU.
+"""Backends for the chat server: torch, little_gemm on the CPU, little_vk on the GPU.
 
-The interface is the same for both: ``load(run, kind, threads)`` returns an object
+The interface is the same for all: ``load(run, kind, threads)`` returns an object
 with ``prefill(ids)``, ``step(tid)`` and ``reset()``. Each call returns the logits
 of the newest position as a float32 numpy array of length ``vocab_size``.
 
 The torch backend wraps the existing code path and changes nothing about it. The
 gemm backend runs the same math in numpy and sends the four matrix multiplies of
-each block to ``little_gemm``. The embedding, both norms, the attention softmax
-and the RoPE tables stay in numpy.
+each block to ``little_gemm``. The vk backend does the same with ``little_vk`` and
+also sends the LM head there. The embedding, both norms, the attention softmax
+and the RoPE tables stay in numpy for both.
 
 Matrix convention: every kernel computes ``Y[M,N] = X[M,K] @ W[N,K].T``, which is
 the layout of every ``QuantLinear`` weight in ``model.py``.
 """
 from __future__ import annotations
 
+import ctypes
 import sys
 import time
 from pathlib import Path
 
-import numpy as np
-import torch
 
-import chat
+def _preload_system_drm():
+    """Load the system libdrm_amdgpu before torch loads its bundled copy.
 
-RUNS_DIR = Path(__file__).parent / "runs"
-KINDS = ("torch", "f32", "q8", "t2")
+    The ROCm wheel of torch ships an older libdrm_amdgpu. Once it is loaded,
+    Mesa RADV fails to resolve ``amdgpu_va_manager_init2`` and
+    ``vkCreateInstance`` finds no driver. A host with no such library skips this.
+    """
+    try:
+        ctypes.CDLL("libdrm_amdgpu.so.1", mode=ctypes.RTLD_GLOBAL)
+    except OSError:
+        pass
+
+
+_preload_system_drm()
+
+import numpy as np  # noqa: E402
+import torch  # noqa: E402
+
+import chat  # noqa: E402
+import common  # noqa: E402
+
+KINDS = ("torch", "f32", "q8", "t2", "vk", "vk-q8", "vk-t2")
+VK_FORMATS = {"vk": "f32", "vk-q8": "q8", "vk-t2": "t2"}
 
 
 def _load_little_gemm():
@@ -39,6 +58,22 @@ def _load_little_gemm():
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "gemm" / "python"))
         import little_gemm as lg
     return lg
+
+
+def _load_little_vk():
+    """The little_vk package, from the environment or the repository.
+
+    The import is lazy: a host with no Vulkan device must still import this
+    module and run the torch and gemm backends.
+    """
+    try:
+        import little_vk
+    except ModuleNotFoundError:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vulkan" / "python"))
+        import little_vk
+    import little_vk.kernels
+    import little_vk.pack
+    return little_vk
 
 
 def _rmsnorm(x, w, eps):
@@ -93,18 +128,15 @@ class TorchBackend:
         return out[0, -1].float().numpy()
 
 
-class GemmBackend:
-    """Numpy forward with every matrix multiply sent to ``little_gemm``."""
+class _KernelBackend:
+    """Numpy forward shared by the kernel backends. A subclass supplies the matmul.
 
-    def __init__(self, model, kind="f32", threads=1):
-        lg = _load_little_gemm()
+    A subclass sets up its kernels and then calls ``__init__``. It defines
+    ``_pack`` and ``_load_head`` for the weights, ``_gemm_call`` for a block
+    matmul and ``_project`` for the LM head matmul.
+    """
 
-        self.lg = lg
-        self.kind = kind
-        self.threads = max(1, int(threads))
-        # One thread per call is the default: the OpenMP fork-join costs 41 to 95
-        # us a call on this build (gemm/RESULTS.md section 9), which is the whole
-        # budget of a 256-wide GEMM at this model size.
+    def __init__(self, model):
         self.t_gemm = 0.0
         self.t_forward = 0.0
         sd = {k: v.detach().float().cpu().numpy() for k, v in model.state_dict().items()}
@@ -117,7 +149,7 @@ class GemmBackend:
         self.kv_dim = self.n_kv * self.head_dim
         self.vocab = sd["embed.weight"].shape[0]
         self.embed = sd["embed.weight"].astype(np.float32)
-        self.head = self.embed.T.copy()
+        self._load_head()
         self.cos, self.sin = _rope_tables(self.head_dim, c.ctx, c.rope_theta)
         self.layers = []
         for i in range(c.n_layers):
@@ -133,35 +165,12 @@ class GemmBackend:
         self.norm = sd["norm.weight"].astype(np.float32)
         self.reset()
 
-    # -- packing ---------------------------------------------------------
-    def _pack(self, w):
-        w = np.ascontiguousarray(w.astype(np.float32))
-        if self.kind == "f32":
-            return ("f32", self.lg.f32_pack(w), w.shape[0], w.shape[1])
-        if self.kind == "q8":
-            wq, ws = self.lg.q8_quantize(w)
-            return ("q8", (wq, ws), w.shape[0], w.shape[1])
-        if self.kind == "t2":
-            tern, ws = self.lg.t2_quantize(w)
-            return ("t2", (self.lg.t2_pack(tern), ws), w.shape[0], w.shape[1])
-        raise ValueError(f"unknown kind {self.kind!r}; expected one of {KINDS}")
-
+    # -- matmul ----------------------------------------------------------
     def _gemm(self, x, packed):
         t0 = time.perf_counter()
         y = self._gemm_call(x, packed)
         self.t_gemm += time.perf_counter() - t0
         return y
-
-    def _gemm_call(self, x, packed):
-        kind, data, n, k = packed
-        if kind == "f32":
-            return self.lg.f32_gemm(x, data, n, self.threads)
-        if kind == "q8":
-            return self.lg.q8_gemm(x, data[0], data[1], k, self.threads, deq=True)
-        # The ternary kernel quantizes the activation itself, the same way
-        # train/quant.py act_ste does. Quantizing first and letting it quantize
-        # again costs 4 of 32 argmax matches, so pass the float activation.
-        return self.lg.t2_gemm(x, data[0], data[1], k, self.threads, deq=True)
 
     # -- state -----------------------------------------------------------
     def reset(self):
@@ -173,7 +182,7 @@ class GemmBackend:
                   for _ in range(c.n_layers)]
 
     # -- forward ---------------------------------------------------------
-    def _forward(self, ids):
+    def _forward(self, ids, last_only=False):
         t_start = time.perf_counter()
         ids = np.asarray(ids, dtype=np.int64).reshape(-1)
         t = ids.shape[0]
@@ -212,7 +221,9 @@ class GemmBackend:
             gate, up = gu[:, : self.cfg.ffn], gu[:, self.cfg.ffn:]
             x = x + self._gemm(_silu(gate) * up, ly["down"])
         self.n = pos + t
-        out = _rmsnorm(x, self.norm, self.eps) @ self.head
+        if last_only:
+            x = x[-1:]
+        out = self._project(_rmsnorm(x, self.norm, self.eps))
         self.t_forward += time.perf_counter() - t_start
         return out
 
@@ -226,10 +237,9 @@ class GemmBackend:
         share = self.t_gemm / self.t_forward if self.t_forward else 0.0
         return {"gemm_s": self.t_gemm, "numpy_s": np_time, "gemm_share": share}
 
-
     def prefill(self, ids):
         self.reset()
-        return self._forward(ids)[-1].astype(np.float32)
+        return self._forward(ids, last_only=True)[-1].astype(np.float32)
 
     def step(self, tid):
         return self._forward([int(tid)])[-1].astype(np.float32)
@@ -247,16 +257,176 @@ class GemmBackend:
             self.reset()
 
 
+class GemmBackend(_KernelBackend):
+    """Numpy forward with every block matrix multiply sent to ``little_gemm``."""
+
+    def __init__(self, model, kind="f32", threads=1):
+        self.lg = _load_little_gemm()
+        self.kind = kind
+        self.threads = max(1, int(threads))
+        # One thread per call is the default: the OpenMP fork-join costs 41 to 95
+        # us a call on this build (gemm/RESULTS.md section 9), which is the whole
+        # budget of a 256-wide GEMM at this model size.
+        super().__init__(model)
+
+    # -- packing ---------------------------------------------------------
+    def _pack(self, w):
+        w = np.ascontiguousarray(w.astype(np.float32))
+        if self.kind == "f32":
+            return ("f32", self.lg.f32_pack(w), w.shape[0], w.shape[1])
+        if self.kind == "q8":
+            wq, ws = self.lg.q8_quantize(w)
+            return ("q8", (wq, ws), w.shape[0], w.shape[1])
+        if self.kind == "t2":
+            tern, ws = self.lg.t2_quantize(w)
+            return ("t2", (self.lg.t2_pack(tern), ws), w.shape[0], w.shape[1])
+        raise ValueError(f"unknown kind {self.kind!r}; expected one of {KINDS}")
+
+    def _gemm_call(self, x, packed):
+        kind, data, n, k = packed
+        if kind == "f32":
+            return self.lg.f32_gemm(x, data, n, self.threads)
+        if kind == "q8":
+            return self.lg.q8_gemm(x, data[0], data[1], k, self.threads, deq=True)
+        # The ternary kernel quantizes the activation itself, the same way
+        # train/quant.py act_ste does. Quantizing first and letting it quantize
+        # again costs 4 of 32 argmax matches, so pass the float activation.
+        return self.lg.t2_gemm(x, data[0], data[1], k, self.threads, deq=True)
+
+    def _load_head(self):
+        self.head = self.embed.T.copy()
+
+    def _project(self, x):
+        return x @ self.head
+
+
+def _m_bucket(m):
+    """Row count of the recorded Dense that serves ``m`` rows.
+
+    Decode and short prompts get a GEMV tile size. Longer ones round up to a
+    multiple of 64, the row tile of the GEMM variant.
+    """
+    for b in (1, 2, 4, 8, 16):
+        if m <= b:
+            return b
+    return -(-m // 64) * 64
+
+
+class _VkLinear:
+    """One weight on the GPU, with one recorded Dense per row bucket.
+
+    A Dense has a fixed row count, so a prefill of any length runs on the next
+    bucket and the extra rows are zeros. The weight upload happens once.
+    """
+
+    def __init__(self, owner, w):
+        self.owner = owner
+        self.weights = owner.vk.kernels.Weights(owner.ctx, owner.fmt, w)
+        self.n, self.k = self.weights.n, self.weights.k
+        self.runs = {}
+
+    def _build(self, mb):
+        o, W = self.owner, self.weights
+        kernels, ctx = o.vk.kernels, o.ctx
+        ldy = o.vk.pack.pad_to(W.n, 4)
+        # Calls run one at a time and the host reads each result before the next
+        # call. Linears of one shape can therefore share their activation buffers.
+        x = o.shared(("x", mb, W.kp), lambda: ctx.zeros(mb * W.kp * 4))
+        y = o.shared(("y", mb, ldy), lambda: ctx.zeros(mb * ldy * 4))
+        xq = None
+        if o.fmt in kernels.QUANT_FORMATS:
+            nbx = kernels.ceil_div(W.kp, 128)
+            xq = o.shared(("xq", mb, W.kp), lambda: (
+                ctx.zeros(mb * W.kp), ctx.zeros(mb * 4), ctx.zeros(mb * nbx * 4)))
+        dense = kernels.Dense(ctx, o.fmt, None, mb, weights=W, x_buf=x, y_buf=y, xq_bufs=xq)
+        cmd = ctx.cmd().begin()
+        dense.record(cmd)
+        cmd.end()
+        self.runs[mb] = (dense, cmd)
+        return self.runs[mb]
+
+    def __call__(self, x):
+        m = x.shape[0]
+        mb = _m_bucket(m)
+        dense, cmd = self.runs.get(mb) or self._build(mb)
+        xp = np.zeros((mb, self.k), dtype=np.float32)
+        xp[:m] = x
+        dense.set_x(xp)
+        cmd.submit()
+        y = dense.y.read(np.float32, m * dense.ldy).reshape(m, dense.ldy)
+        return np.ascontiguousarray(y[:, : self.n])
+
+
+class VkBackend(_KernelBackend):
+    """Numpy forward with the block matmuls and the LM head on ``little_vk``.
+
+    ``kind`` picks the weight format: ``vk`` is f32, ``vk-q8`` and ``vk-t2`` are
+    quantized. One Vulkan context belongs to the backend; ``close`` frees it.
+    """
+
+    def __init__(self, model, kind="vk"):
+        if kind not in VK_FORMATS:
+            raise ValueError(f"unknown kind {kind!r}; expected one of {tuple(VK_FORMATS)}")
+        self.vk = _load_little_vk()
+        self.kind = kind
+        self.fmt = VK_FORMATS[kind]
+        self.ctx = self.vk.Ctx()
+        self._shared = {}
+        try:
+            super().__init__(model)
+        except BaseException:
+            self.ctx.close()
+            raise
+
+    def shared(self, key, make):
+        if key not in self._shared:
+            self._shared[key] = make()
+        return self._shared[key]
+
+    def close(self):
+        self.ctx.close()
+
+    def _pack(self, w):
+        return _VkLinear(self, np.ascontiguousarray(w, dtype=np.float32))
+
+    def _gemm_call(self, x, packed):
+        return packed(x)
+
+    def _load_head(self):
+        # embed is [vocab, hidden], which is already the W[N, K] layout.
+        self.head = self._pack(self.embed)
+
+    def _project(self, x):
+        return self._gemm(x, self.head)
+
+
+def run_path(run):
+    """Checkpoint of one run under the active corpus, as ``common.RUNS`` sets it."""
+    return common.RUNS / run / "model.pt"
+
+
+def kind_for(backend, quant):
+    """The ``load`` kind of a serve backend name and weight format."""
+    if backend == "vk":
+        return "vk" if quant == "f32" else f"vk-{quant}"
+    return quant
+
+
 def load(run, kind="torch", threads=1, model=None):
-    """A backend for one run. ``kind`` is one of ``KINDS``."""
+    """A backend for one run. ``kind`` is one of ``KINDS``.
+
+    ``threads`` sets the torch and gemm thread count. The vk backend ignores it.
+    """
     if kind not in KINDS:
         raise ValueError(f"unknown backend {kind!r}; expected one of {KINDS}")
     if model is None:
         if run.upper().startswith(("SFT", "DISTILL")):
-            model, _, _ = chat.load_chat_model(RUNS_DIR / run / "model.pt", "cpu")
+            model, _, _ = chat.load_chat_model(run_path(run), "cpu")
         else:
             from eval import load_run
-            model, _ = load_run(RUNS_DIR / run / "model.pt", "cpu")
+            model, _ = load_run(run_path(run), "cpu")
     if kind == "torch":
         return TorchBackend(model, threads)
+    if kind in VK_FORMATS:
+        return VkBackend(model, kind)
     return GemmBackend(model, kind, threads)

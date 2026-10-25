@@ -1,9 +1,14 @@
-"""Parity tests for the torch and little_gemm backends.
+"""Parity tests for the torch, little_gemm, and little_vk backends.
 
-The gemm backend runs the same math as ``Decoder.forward`` in numpy and sends each
-matrix multiply to ``little_gemm``. A float32 kernel reproduces the torch logits to
+The gemm and vk backends run the same math as ``Decoder.forward`` in numpy and send
+each matrix multiply to a kernel. A float32 kernel reproduces the torch logits to
 about 1e-5, and a quantized kernel only has to keep the argmax.
+
+The vk tests need a Vulkan device. They skip with the driver error otherwise.
+``backend`` loads before torch: it preloads the system libdrm that RADV needs.
 """
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -17,7 +22,10 @@ for p in (str(TRAIN), str(ROOT / "gemm" / "python")):
         sys.path.insert(0, p)
 
 backend = pytest.importorskip("backend")
+import torch  # noqa: E402
+
 from common import run_dir  # noqa: E402
+from model import Config, Decoder  # noqa: E402
 
 PROMPTS = [
     [1, 10, 20, 30, 40, 50, 60],
@@ -127,3 +135,192 @@ def test_decode_32_steps_run_t_ternary():
         tid = 100 + (i * 37) % 900
         hits += int(int(tb.step(tid).argmax()) == int(gb.step(tid).argmax()))
     assert hits >= 0.99 * 32, f"t2: {hits} of 32 argmax matches"
+
+
+# -- little_vk -------------------------------------------------------------
+# Sizes chosen so every padding path runs:
+# - vocab 1002 pads the head row stride ldy to 1004.
+# - ffn 129 pads the down projection K to 160 and the gate_up N to 258.
+# - 2 KV heads for 8 query heads expose a wrong head mapping.
+VK_CFG = dict(vocab_size=1002, hidden=128, n_layers=2, n_heads=8, n_kv_heads=2,
+              ffn=129, ctx=256)
+BOUND = 1e-3
+
+
+@pytest.fixture(scope="module")
+def tiny():
+    """A random model whose logits have a real spread, so argmax is meaningful."""
+    torch.manual_seed(7)
+    model = Decoder(Config(**VK_CFG))
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if name.endswith("norm.weight") or name.endswith(("n1.weight", "n2.weight")):
+                p.uniform_(0.8, 1.2)
+            elif name == "embed.weight":
+                p.normal_(0.0, 1.0)
+            else:
+                p.normal_(0.0, p.shape[-1] ** -0.5)
+    return model.eval()
+
+
+@pytest.fixture(scope="module")
+def vk_ready():
+    try:
+        lv = backend._load_little_vk()
+    except ModuleNotFoundError as e:
+        pytest.skip(f"little_vk is not importable: {e}")
+    try:
+        lv.Ctx().close()
+    except lv.VkError as e:
+        pytest.skip(f"no usable Vulkan device: {e} (torch before backend also causes this)")
+
+
+@pytest.fixture(scope="module")
+def torch_tiny(tiny):
+    return backend.TorchBackend(tiny, threads=1)
+
+
+@pytest.fixture(scope="module")
+def vk_tiny(tiny, vk_ready):
+    vb = backend.load("F", "vk", model=tiny)
+    yield vb
+    vb.close()
+
+
+def ids_of(n, seed):
+    return [int(i) for i in np.random.default_rng(seed).integers(0, VK_CFG["vocab_size"], n)]
+
+
+def assert_close(got, want):
+    assert got.shape == want.shape
+    assert float(np.abs(got - want).max()) <= BOUND
+
+
+def test_vk_f32_greedy_decode_matches_torch_for_64_steps(torch_tiny, vk_tiny):
+    prompt = ids_of(12, 1)
+    want, got = torch_tiny.prefill(prompt), vk_tiny.prefill(prompt)
+    for i in range(64):
+        assert_close(got, want)
+        assert int(got.argmax()) == int(want.argmax()), f"step {i}"
+        tid = int(want.argmax())
+        want, got = torch_tiny.step(tid), vk_tiny.step(tid)
+    assert_close(got, want)
+
+
+# Mixed order on purpose: a bucket must not leak rows from an earlier longer call.
+@pytest.mark.parametrize("n", [17, 200, 1, 65, 3, 64, 16, 2])
+def test_vk_prefill_then_steps_match_torch(torch_tiny, vk_tiny, n):
+    prompt = ids_of(n, 100 + n)
+    want, got = torch_tiny.prefill(prompt), vk_tiny.prefill(prompt)
+    assert_close(got, want)
+    assert int(got.argmax()) == int(want.argmax())
+    for tid in ids_of(8, 200 + n):
+        want, got = torch_tiny.step(tid), vk_tiny.step(tid)
+        assert_close(got, want)
+    assert vk_tiny.n == torch_tiny.cache.n == n + 8
+
+
+def test_vk_logits_of_every_position_match_torch(tiny, vk_tiny):
+    prompt = ids_of(40, 5)
+    with torch.no_grad():
+        want = tiny(torch.tensor([prompt], dtype=torch.long))[0].float().numpy()
+    got = vk_tiny.logits(prompt)
+    assert got.shape == (40, VK_CFG["vocab_size"])
+    assert float(np.abs(got - want).max()) <= BOUND
+    assert vk_tiny.n == 0
+
+
+@pytest.mark.parametrize("kind", ["gemm", "vk"])
+def test_prefill_past_ctx_raises_value_error(tiny, request, kind):
+    if kind == "vk":
+        request.getfixturevalue("vk_ready")
+    b = backend.load("F", "f32" if kind == "gemm" else "vk", model=tiny)
+    try:
+        ctx = VK_CFG["ctx"]
+        with pytest.raises(ValueError):
+            b.prefill(ids_of(ctx + 1, 3))
+        b.prefill(ids_of(ctx, 3))
+        with pytest.raises(ValueError):
+            b.step(0)
+    finally:
+        if hasattr(b, "close"):
+            b.close()
+
+
+@pytest.mark.parametrize("kind", ["vk-q8", "vk-t2"])
+def test_vk_quantized_kinds_run_their_own_format(tiny, torch_tiny, vk_ready, kind):
+    """A quantized kind must differ from f32 and still track it."""
+    prompt = ids_of(20, 9)
+    want = torch_tiny.prefill(prompt)
+    b = backend.load("F", kind, model=tiny)
+    try:
+        got = b.prefill(prompt)
+    finally:
+        b.close()
+    assert np.isfinite(got).all()
+    assert float(np.abs(got - want).max()) > BOUND
+    rel = float(np.sqrt(np.mean((got - want) ** 2) / np.mean(want ** 2)))
+    assert rel < (0.15 if kind == "vk-q8" else 1.0), f"{kind}: relative error {rel:.3f}"
+
+
+def test_kind_for_names_the_load_kind():
+    assert backend.kind_for("gemm", "q8") == "q8"
+    assert backend.kind_for("vk", "f32") == "vk"
+    assert backend.kind_for("vk", "q8") == "vk-q8"
+    assert backend.kind_for("vk", "t2") == "vk-t2"
+    assert set(backend.kind_for("vk", q) for q in ("f32", "q8", "t2")) <= set(backend.KINDS)
+
+
+def test_unknown_vk_kind_is_rejected(tiny):
+    with pytest.raises(ValueError):
+        backend.VkBackend(tiny, "vk-q4")
+
+
+def run_python(code, **env):
+    """Run ``code`` in a fresh interpreter, so module state starts empty."""
+    e = {**os.environ, **env, "PYTHONPATH": os.pathsep.join(
+        [str(TRAIN), str(ROOT / "gemm" / "python")])}
+    out = subprocess.run([sys.executable, "-c", code], cwd=TRAIN, env=e, text=True,
+                         capture_output=True, timeout=300)
+    assert out.returncode == 0, out.stderr
+    return out.stdout.strip()
+
+
+def test_torch_and_gemm_kinds_never_import_little_vk():
+    code = """
+import sys
+import backend
+from model import Config, Decoder
+m = Decoder(Config(vocab_size=64, hidden=64, n_layers=1, n_heads=4, n_kv_heads=1, ffn=64, ctx=32))
+for kind in ("torch", "f32", "q8"):
+    backend.load("F", kind, model=m).prefill([1, 2, 3])
+print("little_vk" in sys.modules)
+"""
+    assert run_python(code) == "False"
+
+
+def test_corpus_env_selects_the_runs_directory():
+    """``load("F")`` must ask for the checkpoint under the corpus in LITTLE_CORPUS."""
+    code = """
+import sys
+import backend
+import eval as ev
+ev.load_run = lambda path, device: (print(path), sys.exit(0))
+backend.load("F", "torch")
+"""
+    assert run_python(code, LITTLE_CORPUS="wikien") == str(TRAIN / "runs" / "wikien" / "F" / "model.pt")
+    assert run_python(code, LITTLE_CORPUS="") == str(TRAIN / "runs" / "F" / "model.pt")
+
+
+def test_load_reads_the_checkpoint_under_the_active_corpus(tiny, tmp_path, monkeypatch):
+    """The loaded backend must hold the weights of the file under common.RUNS."""
+    import common
+    run = tmp_path / "wikien" / "F"
+    run.mkdir(parents=True)
+    torch.save({"config": tiny.cfg.dict(), "state_dict": tiny.state_dict()}, run / "model.pt")
+    monkeypatch.setattr(common, "RUNS", tmp_path / "wikien")
+    assert backend.run_path("F") == run / "model.pt"
+    prompt = ids_of(9, 4)
+    got = backend.load("F", "torch").prefill(prompt)
+    want = backend.TorchBackend(tiny).prefill(prompt)
+    assert np.allclose(got, want, atol=1e-6)
