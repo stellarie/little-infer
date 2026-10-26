@@ -324,3 +324,72 @@ def test_load_reads_the_checkpoint_under_the_active_corpus(tiny, tmp_path, monke
     got = backend.load("F", "torch").prefill(prompt)
     want = backend.TorchBackend(tiny).prefill(prompt)
     assert np.allclose(got, want, atol=1e-6)
+
+
+# -- corpus guard ----------------------------------------------------------
+def save_checkpoint(model, path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({"config": model.cfg.dict(), "state_dict": model.state_dict()}, path)
+
+
+@pytest.fixture
+def runs_tree(tiny, tmp_path, monkeypatch):
+    """A fake train directory with `CORPUS` empty, the way an unset env loads."""
+    import common
+    monkeypatch.setattr(common, "TRAIN_DIR", tmp_path)
+    monkeypatch.setattr(common, "CORPUS", "")
+    return tmp_path / "runs"
+
+
+def test_corpus_guard_rejects_a_run_of_another_corpus(tiny, runs_tree):
+    """A wikien run loaded without LITTLE_CORPUS would use the wrong tokenizer."""
+    import chat
+    import eval as ev
+    path = runs_tree / "wikien" / "X" / "model.pt"
+    save_checkpoint(tiny, path)
+    for load in (chat.load_checkpoint, lambda p: ev.load_run(p, "cpu")):
+        with pytest.raises(ValueError, match=r"LITTLE_CORPUS=wikien"):
+            load(path)
+
+
+def test_corpus_guard_allows_matching_and_outside_paths(tiny, runs_tree, tmp_path, monkeypatch):
+    import chat
+    import common
+    import eval as ev
+    inside = runs_tree / "wikien" / "X" / "model.pt"
+    legacy = runs_tree / "F" / "model.pt"
+    outside = tmp_path / "elsewhere" / "model.pt"
+    for path in (inside, legacy, outside):
+        save_checkpoint(tiny, path)
+    # Outside runs/: no check, whatever the corpus.
+    assert chat.load_checkpoint(outside)[0].cfg == tiny.cfg
+    assert ev.load_run(outside, "cpu")[0].cfg == tiny.cfg
+    # Legacy layout under the empty corpus.
+    assert chat.load_checkpoint(legacy)[0].cfg == tiny.cfg
+    # Matching corpus.
+    monkeypatch.setattr(common, "CORPUS", "wikien")
+    assert chat.load_checkpoint(inside)[0].cfg == tiny.cfg
+    assert ev.load_run(inside, "cpu")[0].cfg == tiny.cfg
+    # A legacy run under a set corpus is a mismatch too.
+    with pytest.raises(ValueError, match=r"unset LITTLE_CORPUS"):
+        chat.load_checkpoint(legacy)
+    # A different corpus names the one the run belongs to.
+    monkeypatch.setattr(common, "CORPUS", "other")
+    with pytest.raises(ValueError, match=r"LITTLE_CORPUS=wikien"):
+        chat.load_checkpoint(inside)
+
+
+def test_corpus_guard_follows_symlinked_run_dirs(tiny, runs_tree):
+    """A link into a corpus directory must not hide the corpus of the target."""
+    import chat
+    save_checkpoint(tiny, runs_tree / "wikien" / "X" / "model.pt")
+    (runs_tree / "link").symlink_to(runs_tree / "wikien" / "X", target_is_directory=True)
+    with pytest.raises(ValueError, match=r"LITTLE_CORPUS=wikien"):
+        chat.load_checkpoint(runs_tree / "link" / "model.pt")
+
+
+def test_corpus_guard_treats_a_legacy_run_without_model_pt_as_legacy(tiny, runs_tree):
+    """`runs/SFT_R1E/best.pt` has no sibling model.pt and is still a legacy run."""
+    import chat
+    save_checkpoint(tiny, runs_tree / "SFT_R1E" / "best.pt")
+    assert chat.load_checkpoint(runs_tree / "SFT_R1E" / "best.pt")[0].cfg == tiny.cfg

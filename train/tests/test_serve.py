@@ -227,3 +227,68 @@ def test_kernel_backend_replies_like_torch_for_the_same_seed(name):
         if hasattr(srv.impl, "close"):
             srv.impl.close()
     assert want and got == want
+
+
+# -- run names and checkpoint files ----------------------------------------
+@pytest.fixture
+def run_tree(tmp_path, monkeypatch):
+    """A runs directory with one chat run that keeps its best weights in best.pt."""
+    import common
+    monkeypatch.setattr(common, "RUNS", tmp_path)
+    (tmp_path / "SFT_R1E").mkdir()
+    (tmp_path / "SFT_R1E" / "best.pt").write_bytes(b"")
+    return tmp_path
+
+
+def test_serve_accepts_any_chat_run_and_ckpt(run_tree, monkeypatch):
+    a = serve.build_parser().parse_args(["--run", "SFT_R1E", "--ckpt", "best.pt"])
+    assert (a.run, a.ckpt) == ("SFT_R1E", "best.pt")
+    assert serve.build_parser().parse_args([]).ckpt == "model.pt"
+    seen = {}
+
+    def fake_load(path, device):
+        seen["path"] = path
+        return "model", "tok", {}
+
+    monkeypatch.setattr(serve.chat, "load_chat_model", fake_load)
+    assert serve.load_model(a.run, ckpt=a.ckpt) == ("model", "tok")
+    assert seen["path"] == run_tree / "SFT_R1E" / "best.pt"
+
+
+@pytest.mark.parametrize("run,chat_run", [
+    ("SFT", True), ("SFT_R1E", True), ("DISTILL", True), ("distill2", True),
+    ("F", False), ("T", False), ("F2", False)])
+def test_serve_loads_chat_runs_by_name_prefix(run_tree, monkeypatch, run, chat_run):
+    (run_tree / run).mkdir(exist_ok=True)
+    (run_tree / run / "model.pt").write_bytes(b"")
+    calls = []
+    monkeypatch.setattr(serve.chat, "load_chat_model",
+                        lambda path, device: calls.append("chat") or ("m", "t", {}))
+    monkeypatch.setattr(serve, "load_run", lambda path, device: calls.append("base") or ("m", {}))
+    monkeypatch.setattr(serve.cf, "load_tokenizer", lambda chat: "t")
+    serve.load_model(run)
+    assert calls == ["chat" if chat_run else "base"]
+
+
+def test_serve_missing_run_ckpt_exits(run_tree):
+    """The message names the path, so a typo in --run or --ckpt is easy to see."""
+    with pytest.raises(SystemExit) as gone:
+        serve.load_model("SFT_NOPE")
+    assert str(run_tree / "SFT_NOPE" / "model.pt") in str(gone.value)
+    with pytest.raises(SystemExit) as gone:
+        serve.load_model("SFT_R1E", ckpt="model.pt")
+    assert str(run_tree / "SFT_R1E" / "model.pt") in str(gone.value)
+
+
+def test_chat_run_reply_keeps_blank_lines_and_base_run_stops_at_one(monkeypatch):
+    torch.manual_seed(0)
+    chat_tok, base_tok = fmt.load_tokenizer(True), fmt.load_tokenizer(False)
+    chat_model = Decoder(Config(**TINY)).eval()
+    base_model = Decoder(Config(**{**TINY, "vocab_size": 8192})).eval()
+    msgs = [{"role": "user", "content": "Hi"}]
+    for run, model, tok, want in (("SFT_R1E", chat_model, chat_tok, "one\n\ntwo"),
+                                  ("F", base_model, base_tok, "one")):
+        ids = fmt.encode(tok, "one\n\ntwo")
+        monkeypatch.setattr(serve.chat, "generate", lambda *a, ids=ids, **kw: iter(ids))
+        srv = serve.Server(run, model, tok, max_new=16, temp=0.8, top_p=0.9)
+        assert "".join(srv.generate(msgs, 16)).rstrip("\n") == want

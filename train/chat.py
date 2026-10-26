@@ -10,6 +10,7 @@ import torch
 import torch.nn.functional as F
 
 import chatformat as fmt
+import common
 from model import Config, Decoder, apply_rope
 
 
@@ -43,6 +44,7 @@ def resize_embedding(model, rows: int = fmt.CHAT_VOCAB):
 
 
 def load_checkpoint(path, device="cpu"):
+    common.check_run_corpus(path)
     ck = torch.load(path, map_location="cpu")
     model = Decoder(Config(**ck["config"]))
     model.load_state_dict(ck["state_dict"])

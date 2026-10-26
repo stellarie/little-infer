@@ -34,6 +34,33 @@ def run_dir(run: str, smoke: bool = False) -> Path:
     return RUNS / (f"smoke_{run}" if smoke else run)
 
 
+def check_run_corpus(path: Path) -> None:
+    """Raise ValueError when a checkpoint under ``runs/`` belongs to another corpus.
+
+    The tokenizer comes from ``LITTLE_CORPUS``, so a mismatch loads the wrong
+    vocabulary and fails without an error. A path outside ``runs/`` is not checked.
+    """
+    runs = (TRAIN_DIR / "runs").resolve()
+    path = Path(path).resolve()
+    if not path.is_relative_to(runs):
+        return
+    parts = path.relative_to(runs).parts
+    # A corpus directory holds run directories. A run directory holds model.pt.
+    has_corpus = len(parts) >= 3 and not (runs / parts[0] / "model.pt").exists()
+    corpus = parts[0] if has_corpus else ""
+    if corpus == CORPUS:
+        return
+    if corpus:
+        raise ValueError(f"checkpoint {path} belongs to corpus {corpus!r}; "
+                         f"set LITTLE_CORPUS={corpus}")
+    raise ValueError(f"checkpoint {path} belongs to the legacy corpus; unset LITTLE_CORPUS")
+
+
+def is_chat_run(run: str) -> bool:
+    """True for a run with the chat tokenizer and the chat template."""
+    return run.upper().startswith(("SFT", "DISTILL"))
+
+
 def bytes_per_token() -> float:
     """Return the val bytes per token of the active corpus."""
     global _bytes_per_token

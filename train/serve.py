@@ -1,12 +1,14 @@
 """OpenAI-compatible chat server for an E1 checkpoint, for use from Crush.
 
-Run SFT answers chat turns. The prompt holds every user and assistant message in
-the chat template, the decode loop keeps a KV cache, and generation stops at
-``<|end|>`` or eos. Runs F and T are base models with no chat training: they
-continue the text of the last user message and stop at eos or a blank line.
+A chat run answers chat turns. Its name starts with SFT or DISTILL. The prompt
+holds every user and assistant message in the chat template, the decode loop
+keeps a KV cache, and generation stops at ``<|end|>`` or eos. Runs F and T are
+base models with no chat training: they continue the text of the last user
+message and stop at eos or a blank line.
 """
 import argparse
 import json
+import sys
 import threading
 import time
 import uuid
@@ -18,11 +20,10 @@ import torch
 
 import chat
 import chatformat as cf
+import common
 from eval import load_run
 
 EOS = 1
-RUNS = ("F", "T", "SFT", "DISTILL", "F2")
-CHAT_RUNS = ("SFT", "DISTILL")  # runs with the chat tokenizer and the chat template
 TEMP_MIN, TEMP_MAX = 0.05, 1.5
 # Top-1 agreement with torch, run F, 2000 val positions:
 # gemm f32 1.0000, gemm q8 0.9935, vk f32 1.0000, vk q8 0.9675.
@@ -30,10 +31,12 @@ TEMP_MIN, TEMP_MAX = 0.05, 1.5
 DEFAULT_QUANT = {"gemm": "q8", "vk": "f32"}
 
 
-def load_model(run: str, device: str = "cpu"):
-    """Model and tokenizer of one run. SFT gets 8200 rows and the chat tokenizer."""
-    path = backend_mod.run_path(run)
-    if run in CHAT_RUNS:
+def load_model(run: str, device: str = "cpu", ckpt: str = "model.pt"):
+    """Model and tokenizer of one run. A chat run gets 8200 rows and the chat tokenizer."""
+    path = backend_mod.run_path(run, ckpt)
+    if not path.exists():
+        sys.exit(f"no checkpoint at {path}")
+    if common.is_chat_run(run):
         model, tok, _ = chat.load_chat_model(path, device)
         return model, tok
     model, _ = load_run(path, device)
@@ -90,7 +93,7 @@ class Server:
     def prompt_ids(self, messages, max_new):
         """Model input. One token stays free, so prompt plus reply fits the context."""
         budget = self.model.cfg.ctx - 1 - max_new
-        if self.run in CHAT_RUNS:
+        if common.is_chat_run(self.run):
             return cf.truncate_prompt(self.tok, messages, budget)
         ids = cf.encode(self.tok, last_user_text(messages))
         return ids[-budget:] if budget > 0 else []
@@ -103,7 +106,7 @@ class Server:
         self.last_input_ids = list(ids)
         if not ids:
             return
-        stop = (cf.END_ID, EOS) if self.run in CHAT_RUNS else (EOS,)
+        stop = (cf.END_ID, EOS) if common.is_chat_run(self.run) else (EOS,)
         seed = time.time_ns() % 2**31 if self.seed is None else self.seed
         gen = torch.Generator().manual_seed(seed)
         out, sent = [], ""
@@ -119,7 +122,7 @@ class Server:
                 text = self.tok.decode(out)
                 if text.endswith("\ufffd"):
                     continue
-                if self.run != "SFT" and "\n\n" in text:
+                if not common.is_chat_run(self.run) and "\n\n" in text:
                     text = text[:text.index("\n\n")]
                     if text[len(sent):]:
                         yield text[len(sent):]
@@ -198,7 +201,9 @@ def make_handler(srv):
 
 def build_parser():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--run", default="F", choices=list(RUNS))
+    ap.add_argument("--run", default="F")
+    ap.add_argument("--ckpt", default="model.pt",
+                    help="checkpoint file inside the run directory")
     ap.add_argument("--port", type=int, default=8092)
     ap.add_argument("--max-new", type=int, default=120)
     ap.add_argument("--temp", type=float, default=0.7)
@@ -219,7 +224,7 @@ def build_parser():
 
 def main():
     a = build_parser().parse_args()
-    model, tok = load_model(a.run)
+    model, tok = load_model(a.run, ckpt=a.ckpt)
     quant = resolve_quant(a.backend, a.quant)
     srv = Server(a.run, model, tok, a.max_new, a.temp, a.top_p, min_p=a.min_p,
                  rep_penalty=a.rep_penalty, rep_window=a.rep_window,

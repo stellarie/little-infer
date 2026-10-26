@@ -17,7 +17,8 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import CTX, TOKENIZER_JSON, bits_per_byte, bytes_per_token, run_dir  # noqa: E402
+from common import (CTX, TOKENIZER_JSON, bits_per_byte, bytes_per_token,  # noqa: E402
+                    check_run_corpus, run_dir)
 from data import chunk_count, open_tokens, val_subset  # noqa: E402
 from engine import evaluate, get_device, greedy  # noqa: E402
 from model import Config, Decoder  # noqa: E402
@@ -30,6 +31,7 @@ PROMPTS = [
 
 
 def load_run(path: Path, device):
+    check_run_corpus(path)
     ck = torch.load(path, map_location="cpu")
     model = Decoder(Config(**ck["config"]))
     model.load_state_dict(ck["state_dict"])

@@ -400,9 +400,9 @@ class VkBackend(_KernelBackend):
         return self._gemm(x, self.head)
 
 
-def run_path(run):
+def run_path(run, ckpt="model.pt"):
     """Checkpoint of one run under the active corpus, as ``common.RUNS`` sets it."""
-    return common.RUNS / run / "model.pt"
+    return common.RUNS / run / ckpt
 
 
 def kind_for(backend, quant):
@@ -420,7 +420,7 @@ def load(run, kind="torch", threads=1, model=None):
     if kind not in KINDS:
         raise ValueError(f"unknown backend {kind!r}; expected one of {KINDS}")
     if model is None:
-        if run.upper().startswith(("SFT", "DISTILL")):
+        if common.is_chat_run(run):
             model, _, _ = chat.load_chat_model(run_path(run), "cpu")
         else:
             from eval import load_run
