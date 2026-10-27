@@ -13,6 +13,9 @@ until the optimizer changes the weight, so a step with two micro-batches packs
 each weight once per layout. The tied head runs through the same function.
 
 The optimizer, the norms, the attention, and the loss stay in torch.
+
+``GemmMoE`` runs the routed experts of an MoE block on the grouped kernel. The
+router and the top-k stay in torch, and the router gradient is ``d gate_w``.
 """
 from __future__ import annotations
 
@@ -109,8 +112,12 @@ def _weight_pack(weight, transposed):
     if ent[slot] is None:
         lg = _kernel()
         w = weight.detach().numpy()
+        pack = lg.f32_pack_t if transposed else lg.f32_pack
         t0 = time.perf_counter()
-        ent[slot] = lg.f32_pack_t(w, _THREADS) if transposed else lg.f32_pack(w, _THREADS)
+        if w.ndim == 3:
+            ent[slot] = lg.aligned_copy(np.stack([pack(w[i], _THREADS) for i in range(w.shape[0])]))
+        else:
+            ent[slot] = pack(w, _THREADS)
         _TIMERS["pack_s"] += time.perf_counter() - t0
     return ent[slot]
 
@@ -158,3 +165,61 @@ class GemmLinear(torch.autograd.Function):
         dw = lg.f32_gemm(dyt, packed_xt, k, _THREADS)
         _TIMERS["gemm_s"] += time.perf_counter() - t0
         return torch.from_numpy(dx).reshape(ctx.x_shape), torch.from_numpy(dw)
+
+
+def _check_moe(x, gate_w, idx, wg, wu, wd) -> None:
+    for t in (x, gate_w, wg, wu, wd):
+        if t.dtype != torch.float32:
+            raise ValueError(f"GemmMoE needs float32, got {t.dtype}")
+        if t.device.type != "cpu":
+            raise ValueError(f"GemmMoE runs on the CPU, got {t.device}")
+    e, f, h = wg.shape
+    if wu.shape != (e, f, h) or wd.shape != (e, h, f):
+        raise ValueError(f"expert shapes {tuple(wg.shape)} {tuple(wu.shape)} {tuple(wd.shape)} disagree")
+    if x.ndim != 2 or x.shape[1] != h:
+        raise ValueError(f"x {tuple(x.shape)} does not match hidden {h}")
+    if gate_w.shape != idx.shape or gate_w.shape[0] != x.shape[0]:
+        raise ValueError(f"gate_w {tuple(gate_w.shape)} and idx {tuple(idx.shape)} must be [tokens, topk]")
+
+
+class GemmMoE(torch.autograd.Function):
+    """Routed SwiGLU experts through the grouped f32 kernel. CPU float32 only.
+
+    ``idx`` comes from torch ``topk`` and the router stays in torch, so the
+    router gradient is the returned ``d gate_w``. ``y[t] = sum_j gate_w[t, j] *
+    expert_{idx[t, j]}(x[t])``. The forward keeps the hidden state the backward
+    needs. Both pack layouts of each expert tensor are cached until the
+    optimizer changes it.
+    """
+
+    @staticmethod
+    def forward(ctx, x, gate_w, idx, wg, wu, wd):
+        _check_moe(x, gate_w, idx, wg, wu, wd)
+        lg = _kernel()
+        f = wg.shape[1]
+        packed = {"fmt": lg.FMT_F32, "g": _weight_pack(wg, False),
+                  "u": _weight_pack(wu, False), "d": _weight_pack(wd, False)}
+        x2 = x.detach().contiguous().numpy()
+        gw = gate_w.detach().contiguous().numpy()
+        t0 = time.perf_counter()
+        y, saved = lg.moe_grouped_save(packed, x2, idx.numpy(), gw, f, _THREADS)
+        _TIMERS["gemm_s"] += time.perf_counter() - t0
+        ctx.save_for_backward(x, gate_w, idx, wg, wu, wd)
+        ctx.saved = saved
+        return torch.from_numpy(y)
+
+    @staticmethod
+    def backward(ctx, dy):
+        x, gate_w, idx, wg, wu, wd = ctx.saved_tensors
+        lg = _kernel()
+        packed_t = {"fmt": lg.FMT_F32, "gt": _weight_pack(wg, True),
+                    "ut": _weight_pack(wu, True), "dt": _weight_pack(wd, True)}
+        t0 = time.perf_counter()
+        dx, dwg, dwu, dwd, dgw = lg.moe_grouped_bwd(
+            packed_t, x.detach().contiguous().numpy(), idx.numpy(),
+            gate_w.detach().contiguous().numpy(), ctx.saved,
+            dy.detach().contiguous().numpy(), wg.shape[1], _THREADS)
+        _TIMERS["gemm_s"] += time.perf_counter() - t0
+        ctx.saved = None
+        return (torch.from_numpy(dx), torch.from_numpy(dgw), None,
+                torch.from_numpy(dwg), torch.from_numpy(dwu), torch.from_numpy(dwd))

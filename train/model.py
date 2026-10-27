@@ -6,6 +6,10 @@ the forward pass. The embedding, the tied head, and the norms stay fp32.
 Plain torch ops. ``set_matmul("gemm")`` sends the four linear layers of each
 block and the tied head to the little_gemm CPU kernel instead, which is a
 CPU-only path. ``set_matmul("vk")`` sends them to the little_vk GPU kernels.
+
+``moe_experts > 0`` swaps the SwiGLU of every block for a top-k routed MoE
+with fp32 experts. The gemm path runs its experts on the grouped kernel. The
+ternary and vk paths do not support it.
 """
 import math
 from dataclasses import asdict, dataclass
@@ -16,7 +20,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from gemm_autograd import GemmLinear
+from gemm_autograd import GemmLinear, GemmMoE
 from quant import act_ste, ternary_weight
 
 MATMUL = "torch"
@@ -33,6 +37,8 @@ def set_matmul(kind, model=None):
         raise ValueError(f"unknown matmul {kind!r}; expected one of {MATMUL_KINDS}")
     if kind in ("gemm", "vk") and model is not None and model.cfg.ternary:
         raise ValueError(f"{kind} training needs a dense model; ternary training stays on torch")
+    if kind == "vk" and model is not None and model.cfg.moe_experts > 0:
+        raise ValueError("vk training has no MoE; use --matmul gemm or torch")
     MATMUL = kind
 
 
@@ -48,6 +54,20 @@ class Config:
     rope_theta: float = 10000.0
     eps: float = 1e-6
     ternary: bool = False
+    moe_experts: int = 0
+    moe_topk: int = 2
+    moe_ffn: int = 0
+    moe_aux: float = 0.01
+
+    def __post_init__(self):
+        if self.moe_experts <= 0:
+            return
+        if self.ternary:
+            raise ValueError("moe_experts > 0 needs ternary=False; ternary MoE is not supported")
+        if not 0 < self.moe_topk <= self.moe_experts:
+            raise ValueError(f"moe_topk {self.moe_topk} must be in 1..{self.moe_experts}")
+        if self.moe_ffn <= 0:
+            raise ValueError("moe_experts > 0 needs moe_ffn > 0")
 
     def dict(self):
         return asdict(self)
@@ -141,13 +161,63 @@ class SwiGLU(nn.Module):
         return self.down(F.silu(gate) * up)
 
 
+class MoE(nn.Module):
+    """Top-k routed SwiGLU experts. Routing and the gate weights stay in torch.
+
+    ``router`` is [E, hidden]. ``gate`` and ``up`` are [E, F, hidden], ``down``
+    is [E, hidden, F]. The gate weights are the top-k softmax scores,
+    renormalized to sum to one. Each forward stores ``aux`` (the Switch
+    load-balancing term, 1.0 when routing is uniform) and ``counts`` (the
+    routing slots per expert).
+    """
+
+    def __init__(self, cfg):
+        super().__init__()
+        self.experts = cfg.moe_experts
+        self.topk = cfg.moe_topk
+        self.router = nn.Parameter(torch.empty(cfg.moe_experts, cfg.hidden))
+        self.gate = nn.Parameter(torch.empty(cfg.moe_experts, cfg.moe_ffn, cfg.hidden))
+        self.up = nn.Parameter(torch.empty(cfg.moe_experts, cfg.moe_ffn, cfg.hidden))
+        self.down = nn.Parameter(torch.empty(cfg.moe_experts, cfg.hidden, cfg.moe_ffn))
+        self.aux = torch.zeros(())
+        self.counts = torch.zeros(cfg.moe_experts, dtype=torch.long)
+
+    def route(self, flat):
+        probs = F.linear(flat, self.router).softmax(-1)
+        top_p, top_i = probs.topk(self.topk, dim=-1)
+        counts = torch.bincount(top_i.reshape(-1), minlength=self.experts)
+        frac = counts.to(probs.dtype) / top_i.numel()
+        self.aux = self.experts * (frac * probs.mean(0)).sum()
+        self.counts = counts.detach()
+        return top_p / top_p.sum(-1, keepdim=True), top_i
+
+    def forward(self, x):
+        if MATMUL == "vk":
+            raise ValueError("vk training has no MoE; use --matmul gemm or torch")
+        b, t, h = x.shape
+        flat = x.reshape(-1, h)
+        gate_w, top_i = self.route(flat)
+        if MATMUL == "gemm":
+            y = GemmMoE.apply(flat, gate_w, top_i, self.gate, self.up, self.down)
+        else:
+            y = torch.zeros_like(flat)
+            for e in range(self.experts):
+                tok, slot = (top_i == e).nonzero(as_tuple=True)
+                if tok.numel() == 0:
+                    continue
+                xe = flat[tok]
+                hid = F.silu(xe @ self.gate[e].t()) * (xe @ self.up[e].t())
+                y = y.index_add(0, tok, (hid @ self.down[e].t()) * gate_w[tok, slot, None])
+        return y.reshape(b, t, h)
+
+
 class Block(nn.Module):
     def __init__(self, cfg):
         super().__init__()
         self.n1 = RMSNorm(cfg.hidden, cfg.eps)
         self.attn = Attention(cfg)
         self.n2 = RMSNorm(cfg.hidden, cfg.eps)
-        self.mlp = SwiGLU(cfg)
+        self.mlp = MoE(cfg) if cfg.moe_experts > 0 else SwiGLU(cfg)
 
     def forward(self, x, cos, sin):
         x = x + self.attn(self.n1(x), cos, sin)
@@ -162,6 +232,8 @@ class Decoder(nn.Module):
         self.embed = nn.Embedding(c.vocab_size, c.hidden)
         self.blocks = nn.ModuleList(Block(c) for _ in range(c.n_layers))
         self.norm = RMSNorm(c.hidden, c.eps)
+        self.aux_loss = torch.zeros(())
+        self.moe_counts = []
         cos, sin = rope_tables(c.hidden // c.n_heads, c.ctx, c.rope_theta)
         self.register_buffer("cos", cos, persistent=False)
         self.register_buffer("sin", sin, persistent=False)
@@ -175,16 +247,30 @@ class Decoder(nn.Module):
         for blk in self.blocks:
             nn.init.normal_(blk.attn.qkv.weight, std=std)
             nn.init.normal_(blk.attn.out.weight, std=resid_std)
+            if isinstance(blk.mlp, MoE):
+                nn.init.normal_(blk.mlp.router, std=std)
+                nn.init.normal_(blk.mlp.gate, std=std)
+                nn.init.normal_(blk.mlp.up, std=std)
+                nn.init.normal_(blk.mlp.down, std=resid_std)
+                continue
             nn.init.normal_(blk.mlp.gate_up.weight, std=std)
             nn.init.normal_(blk.mlp.down.weight, std=resid_std)
 
     def forward(self, tokens):
-        """Return logits of shape (B, T, vocab). The head ties to the embedding."""
+        """Return logits of shape (B, T, vocab). The head ties to the embedding.
+
+        An MoE model also sets ``aux_loss`` (mean over layers of the balance
+        term, a scalar tensor) and ``moe_counts`` (one [E] count per layer).
+        """
         t = tokens.shape[1]
         cos, sin = self.cos[:t], self.sin[:t]
         x = self.embed(tokens)
         for blk in self.blocks:
             x = blk(x, cos, sin)
+        moes = [blk.mlp for blk in self.blocks if isinstance(blk.mlp, MoE)]
+        if moes:
+            self.aux_loss = torch.stack([m.aux for m in moes]).mean()
+            self.moe_counts = [m.counts for m in moes]
         x = self.norm(x)
         if MATMUL == "gemm":
             return GemmLinear.apply(x, self.embed.weight)

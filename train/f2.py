@@ -93,7 +93,7 @@ def load_init(model, path: Path) -> int:
     """Copy the weights of an earlier run into model. Returns that run's step."""
     ckpt = torch.load(path, map_location="cpu")
     cfg = ckpt.get("config") or {}
-    if cfg and cfg != Config().dict():
+    if cfg and {**Config().dict(), **cfg} != Config().dict():
         raise SystemExit(f"{path} has config {cfg}, expected {Config().dict()}")
     model.load_state_dict(ckpt["state_dict"])
     return int(ckpt.get("step", 0))
