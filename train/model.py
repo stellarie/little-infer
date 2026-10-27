@@ -12,7 +12,7 @@ with fp32 experts. The gemm path runs its experts on the grouped kernel. The
 ternary and vk paths do not support it.
 """
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 # vk_autograd preloads the system libdrm, which must happen before torch loads.
 from vk_autograd import VkLinear  # isort: skip
@@ -58,9 +58,12 @@ class Config:
     moe_topk: int = 2
     moe_ffn: int = 0
     moe_aux: float = 0.01
+    moe_shared_ffn: int = 0
 
     def __post_init__(self):
         if self.moe_experts <= 0:
+            if self.moe_shared_ffn > 0:
+                raise ValueError("moe_shared_ffn > 0 needs moe_experts > 0")
             return
         if self.ternary:
             raise ValueError("moe_experts > 0 needs ternary=False; ternary MoE is not supported")
@@ -218,10 +221,17 @@ class Block(nn.Module):
         self.attn = Attention(cfg)
         self.n2 = RMSNorm(cfg.hidden, cfg.eps)
         self.mlp = MoE(cfg) if cfg.moe_experts > 0 else SwiGLU(cfg)
+        self.shared = (SwiGLU(replace(cfg, ffn=cfg.moe_shared_ffn))
+                       if cfg.moe_shared_ffn > 0 else None)
+
+    def ffn(self, h):
+        """The only FFN entry point: routed experts plus the shared expert."""
+        y = self.mlp(h)
+        return y if self.shared is None else y + self.shared(h)
 
     def forward(self, x, cos, sin):
         x = x + self.attn(self.n1(x), cos, sin)
-        return x + self.mlp(self.n2(x))
+        return x + self.ffn(self.n2(x))
 
 
 class Decoder(nn.Module):
@@ -255,6 +265,10 @@ class Decoder(nn.Module):
                 continue
             nn.init.normal_(blk.mlp.gate_up.weight, std=std)
             nn.init.normal_(blk.mlp.down.weight, std=resid_std)
+        for blk in self.blocks:
+            if blk.shared is not None:
+                nn.init.normal_(blk.shared.gate_up.weight, std=std)
+                nn.init.normal_(blk.shared.down.weight, std=resid_std)
 
     def forward(self, tokens):
         """Return logits of shape (B, T, vocab). The head ties to the embedding.
@@ -296,3 +310,10 @@ class Decoder(nn.Module):
 
 def count_params(model) -> int:
     return sum(p.numel() for p in model.parameters())
+
+
+def active_params(model) -> int:
+    """Parameters one token uses: all of them minus the experts it skips."""
+    c = model.cfg
+    skipped = max(0, c.moe_experts - c.moe_topk) * c.n_layers * 3 * c.moe_ffn * c.hidden
+    return count_params(model) - skipped

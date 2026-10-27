@@ -8,6 +8,7 @@ loads and gives the logits of the revision before the MoE fields existed.
 """
 import hashlib
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -235,3 +236,98 @@ def test_evaluate_sums_expert_counts_over_batches():
 def test_train_parser_accepts_run_m():
     import train
     assert train.build_parser().parse_args(["--run", "M"]).run == "M"
+
+
+# ---- shared expert and the mini config ----------------------------------
+
+REDUCED_MINI = dict(vocab_size=512, hidden=384, n_layers=2, n_heads=8, n_kv_heads=2, ffn=1024,
+                    ctx=64, moe_experts=8, moe_topk=2, moe_ffn=256, moe_shared_ffn=256, moe_aux=0.5)
+INIT_GOLDEN = Path(__file__).with_name("data") / "dense_init_base.json"
+
+
+def test_shared_expert_matches_reference():
+    """Acceptance item 1: block output is x + attn + mlp(h) + shared(h), h = n2(x)."""
+    torch.manual_seed(0)
+    model = M.Decoder(M.Config(**REDUCED_MINI))
+    blk = model.blocks[0]
+    x = torch.randn(2, 9, 384)
+    cos, sin = model.cos[:9], model.sin[:9]
+    with torch.no_grad():
+        got = blk(x, cos, sin)
+        x1 = x + blk.attn(blk.n1(x), cos, sin)
+        h = blk.n2(x1)
+        routed, _ = _loop_reference(blk.mlp, h)
+        gate, up = blk.shared.gate_up.weight.double().split([256, 256], 0)
+        shared = (F.silu(h.double() @ gate.t()) * (h.double() @ up.t())) @ blk.shared.down.weight.double().t()
+    torch.testing.assert_close(got.double(), x1.double() + routed + shared, rtol=1e-4, atol=1e-6)
+    assert shared.abs().max() > 1e-4, "the shared expert must contribute"
+
+
+def test_shared_expert_init():
+    """Acceptance item 2: finite weights at the right scale, dense stream unchanged."""
+    cfg = M.Config(**REDUCED_MINI)
+    torch.manual_seed(0)
+    model = M.Decoder(cfg)
+    resid_std = 0.02 / math.sqrt(2 * cfg.n_layers)
+    for blk in model.blocks:
+        for w, want in ((blk.shared.gate_up.weight, 0.02), (blk.shared.down.weight, resid_std)):
+            assert torch.isfinite(w).all()
+            assert abs(w.std().item() / want - 1) < 0.10
+    golden = json.loads(INIT_GOLDEN.read_text())
+    for name, cfg in (("small", M.Config(vocab_size=64, hidden=32, n_layers=2, n_heads=2,
+                                         n_kv_heads=1, ffn=64, ctx=16)),
+                      ("default", M.Config())):
+        torch.manual_seed(0)
+        digest = hashlib.sha256()
+        for key, t in M.Decoder(cfg).state_dict().items():
+            digest.update(key.encode())
+            digest.update(t.contiguous().numpy().tobytes())
+        assert digest.hexdigest() == golden[name], f"dense init drifted for {name}"
+
+
+def test_shared_without_experts_is_rejected():
+    """Acceptance item 6."""
+    with pytest.raises(ValueError):
+        M.Config(moe_shared_ffn=64)
+    with pytest.raises(ValueError):
+        M.Config(moe_experts=0, moe_shared_ffn=64, ffn=64)
+
+
+def test_mini_config_shape():
+    """Acceptance item 3: 27,359,616 total and 13,203,840 active parameters."""
+    import train
+    model = M.Decoder(M.Config(**train.MINI_CONFIG))
+    assert M.count_params(model) == 27_359_616
+    assert M.active_params(model) == 13_203_840
+    assert model.cfg.hidden // model.cfg.n_heads == 48 and model.cfg.n_kv_heads == 2
+    assert all(b.shared is not None for b in model.blocks)
+
+
+def test_mini_gemm_grad_parity():
+    """Acceptance item 4: reduced mini, gemm against torch, every parameter within 1e-4."""
+    b = _tokens(REDUCED_MINI["vocab_size"], 4, REDUCED_MINI["ctx"] - 1, 11)
+    loss_t, _, g_t, _ = _grads(REDUCED_MINI, "torch", b)
+    loss_g, _, g_g, _ = _grads(REDUCED_MINI, "gemm", b)
+    assert abs(loss_g - loss_t) < 1e-4
+    assert any(".shared." in n for n in g_t)
+    worst_name, worst = "", 0.0
+    for n, want in g_t.items():
+        assert want.norm() > 0, f"{n} has no gradient signal"
+        rel = (g_g[n] - want).norm().item() / want.norm().item()
+        if rel > worst:
+            worst_name, worst = n, rel
+    assert worst < 1e-4, f"worst relative error {worst:.3e} at {worst_name}"
+
+
+def test_forward_cached_matches_full_forward_moe():
+    """Acceptance item 5: 16-token prompt plus 4 cached steps on the reduced mini config."""
+    import chat
+    torch.manual_seed(0)
+    model = M.Decoder(M.Config(**REDUCED_MINI)).eval()
+    ids = torch.randint(0, REDUCED_MINI["vocab_size"], (1, 20), generator=torch.Generator().manual_seed(5))
+    with torch.no_grad():
+        full = model(ids)
+    cache = chat.KVCache(model.cfg)
+    got = [chat.forward_cached(model, ids[:, :16], cache)]
+    got += [chat.forward_cached(model, ids[:, 16 + i:17 + i], cache) for i in range(4)]
+    torch.testing.assert_close(torch.cat(got, 1), full, rtol=1e-4, atol=1e-4)

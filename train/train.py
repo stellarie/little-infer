@@ -1,5 +1,6 @@
 """Train littlest for E1. Run F is fp32. Run T is ternary QAT. Run M is fp32
-with a top-2 routed MoE FFN of 8 experts.
+with a top-2 routed MoE FFN of 8 experts. Run MINI is little-mini: the same
+MoE with a shared expert, hidden 384, 8 layers, and 2 KV heads (MINI_CONFIG).
 
     uv run --project train python train/train.py --run F
     uv run --project train python train/train.py --run T --matmul torch --device gpu
@@ -7,8 +8,8 @@ with a top-2 routed MoE FFN of 8 experts.
     uv run --project train python train/train.py --run M --smoke 500
 
 The defaults are ``--device cpu --matmul gemm``. Run T is ternary and the gemm
-kernel needs a dense model, so run T needs ``--matmul torch``. Run M needs
-``--matmul gemm`` or ``torch``. Its training loss adds ``moe_aux`` times the
+kernel needs a dense model, so run T needs ``--matmul torch``. Runs M and MINI
+need ``--matmul gemm`` or ``torch``. Their training loss adds ``moe_aux`` times the
 balance term. The logged train loss is the cross-entropy alone.
 Both runs use the same init seed, data seed, batch, schedule, and token budget.
 Only --run changes the forward pass.
@@ -33,11 +34,14 @@ from data import (IndexLog, Sampler, chunk_count, gather, open_tokens,  # noqa: 
                   val_subset)
 from engine import evaluate, get_device  # noqa: E402
 import gemm_autograd  # noqa: E402
-from model import Config, Decoder, count_params, set_matmul  # noqa: E402
+from model import Config, Decoder, active_params, count_params, set_matmul  # noqa: E402
 from monitor import GpuSampler, Window, rss_mb  # noqa: E402
 from optim import ManualAdamW  # noqa: E402
 
 EXIT_DIVERGED = 3
+
+MINI_CONFIG = dict(hidden=384, n_layers=8, n_heads=8, n_kv_heads=2, moe_experts=8,
+                   moe_topk=2, moe_ffn=256, moe_shared_ffn=256)
 
 
 def lr_at(step, total, peak, warmup_frac=0.01, decay_frac=0.10):
@@ -63,7 +67,7 @@ def cpu_state(model):
 
 def build_parser():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--run", required=True, choices=["F", "T", "M"])
+    ap.add_argument("--run", required=True, choices=["F", "T", "M", "MINI"])
     ap.add_argument("--tokens", type=float, default=150e6)
     ap.add_argument("--batch", type=int, default=8,
                     help="sequences per optimizer step")
@@ -120,6 +124,8 @@ def main():
     total = args.smoke or int(args.tokens // tokens_per_step)
     if args.run == "M":
         cfg = Config(moe_experts=8, moe_topk=2, moe_ffn=512, moe_aux=0.01)
+    elif args.run == "MINI":
+        cfg = Config(**MINI_CONFIG)
     else:
         cfg = Config(ternary=args.run == "T")
     torch.manual_seed(args.init_seed)
@@ -158,6 +164,7 @@ def main():
         sys.exit(f"{out}/log.jsonl exists; pass --resume or remove the run dir")
 
     run_cfg = {"run": args.run, "model": cfg.dict(), "params": count_params(model),
+               "params_total": count_params(model), "params_active": active_params(model),
                "batch": args.batch, "micro": args.micro, "ctx": CTX, "tokens_per_step": tokens_per_step,
                "total_steps": total, "total_tokens": total * tokens_per_step,
                "lr": args.lr, "wd": args.wd, "clip": args.clip, "betas": [0.9, 0.95],

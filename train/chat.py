@@ -107,7 +107,7 @@ def forward_cached(model, ids, cache):
         else:
             y = F.scaled_dot_product_attention(q, kk, vv, is_causal=t > 1)
         x = x + a.out(y.transpose(1, 2).reshape(1, t, -1))
-        x = x + blk.mlp(blk.n2(x))
+        x = x + blk.ffn(blk.n2(x))
     cache.n = pos + t
     return model.norm(x) @ model.embed.weight.t()
 
