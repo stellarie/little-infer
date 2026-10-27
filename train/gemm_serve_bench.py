@@ -204,7 +204,8 @@ def main():
         hits, total = agreement(a.run, a.agreement, a.threads, a.deq, a.act, a.ref)
         value = hits / total
         verdict = "meets" if value >= SERVE_AGREEMENT_BAR else "misses"
-        print(f"\ngemm q8 vs torch, run {a.run}, deq={a.deq}, act={a.act}, ref={a.ref}, "
+        act = "policy" if a.deq == "auto" else a.act
+        print(f"\ngemm q8 vs torch, run {a.run}, deq={a.deq}, act={act}, ref={a.ref}, "
               f"threads={a.threads}: "
               f"{hits}/{total} = {value:.4f}, {verdict} the {SERVE_AGREEMENT_BAR} bar")
 

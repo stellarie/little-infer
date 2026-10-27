@@ -137,6 +137,58 @@ def test_decode_32_steps_run_t_ternary():
     assert hits >= 0.99 * 32, f"t2: {hits} of 32 argmax matches"
 
 
+class _KernelSpy:
+    """The kernel module, with the ``deq`` and ``act`` of each call recorded."""
+
+    def __init__(self, lg):
+        self._lg = lg
+        self.calls = []
+
+    def __getattr__(self, name):
+        return getattr(self._lg, name)
+
+    def q8_gemm(self, x, wq, ws, k, threads=1, deq=False, act="row"):
+        self.calls.append(("q8", x.shape[0], deq, act))
+        return self._lg.q8_gemm(x, wq, ws, k, threads, deq=deq, act=act)
+
+    def t2_gemm(self, x, packed, ws, k, threads=1, deq=False):
+        self.calls.append(("t2", x.shape[0], deq, None))
+        return self._lg.t2_gemm(x, packed, ws, k, threads, deq=deq)
+
+
+@pytest.mark.parametrize("kind", ["q8", "t2"])
+def test_gemm_deq_policy_follows_row_count(tiny, kind):
+    """Decode rows use the int8 kernel and prefill rows use the deq kernel."""
+    gb = backend.GemmBackend(tiny, kind, threads=1, deq_min_m=4)
+    spy = _KernelSpy(gb.lg)
+    gb.lg = spy
+    gb.prefill([1, 2, 3, 4, 5, 6, 7, 8])
+    prefill = list(spy.calls)
+    spy.calls.clear()
+    out = gb.step(9)
+    decode = list(spy.calls)
+    assert np.isfinite(out).all()
+    assert prefill and {c[1] for c in prefill} == {8}
+    assert all(c[2] is True for c in prefill)
+    assert decode and {c[1] for c in decode} == {1}
+    assert all(c[2] is False for c in decode)
+    if kind == "q8":
+        assert all(c[3] == "blk" for c in decode)
+
+
+def test_gemm_default_deq_min_m_keeps_short_prompts_on_int8(tiny):
+    """A prompt below DEQ_MIN_M rows runs the int8 kernel."""
+    gb = backend.GemmBackend(tiny, "q8", threads=1)
+    spy = _KernelSpy(gb.lg)
+    gb.lg = spy
+    gb.prefill(list(range(1, backend.DEQ_MIN_M)))
+    assert all(c[2] is False for c in spy.calls)
+    spy.calls.clear()
+    gb.reset()
+    gb.prefill(list(range(1, backend.DEQ_MIN_M + 1)))
+    assert all(c[2] is True for c in spy.calls)
+
+
 # -- little_vk -------------------------------------------------------------
 # Sizes chosen so every padding path runs:
 # - vocab 1002 pads the head row stride ldy to 1004.

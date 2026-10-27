@@ -44,6 +44,9 @@ import common  # noqa: E402
 
 KINDS = ("torch", "f32", "q8", "t2", "vk", "vk-q8", "vk-t2")
 VK_FORMATS = {"vk": "f32", "vk-q8": "q8", "vk-t2": "t2"}
+# Deq beats int8 from this row count (q8 128, t2 512).
+# Measured by gemm_serve_bench.py --speed.
+DEQ_MIN_M = 128
 
 
 def _load_little_gemm():
@@ -260,10 +263,11 @@ class _KernelBackend:
 class GemmBackend(_KernelBackend):
     """Numpy forward with every block matrix multiply sent to ``little_gemm``."""
 
-    def __init__(self, model, kind="f32", threads=1):
+    def __init__(self, model, kind="f32", threads=1, deq_min_m=DEQ_MIN_M):
         self.lg = _load_little_gemm()
         self.kind = kind
         self.threads = max(1, int(threads))
+        self.deq_min_m = deq_min_m
         # One thread per call is the default: the OpenMP fork-join costs 41 to 95
         # us a call on this build (gemm/RESULTS.md section 9), which is the whole
         # budget of a 256-wide GEMM at this model size.
@@ -286,12 +290,15 @@ class GemmBackend(_KernelBackend):
         kind, data, n, k = packed
         if kind == "f32":
             return self.lg.f32_gemm(x, data, n, self.threads)
+        deq = x.shape[0] >= self.deq_min_m
+        # The int8 kernels quantize x themselves.
+        # Pass the float activation.
+        # "blk" scales per 128 values, not per row.
         if kind == "q8":
-            return self.lg.q8_gemm(x, data[0], data[1], k, self.threads, deq=True)
-        # The ternary kernel quantizes the activation itself, the same way
-        # train/quant.py act_ste does. Quantizing first and letting it quantize
-        # again costs 4 of 32 argmax matches, so pass the float activation.
-        return self.lg.t2_gemm(x, data[0], data[1], k, self.threads, deq=True)
+            return self.lg.q8_gemm(x, data[0], data[1], k, self.threads,
+                                   deq=deq, act="blk")
+        # Quantizing twice costs 4 of 32 argmax matches.
+        return self.lg.t2_gemm(x, data[0], data[1], k, self.threads, deq=deq)
 
     def _load_head(self):
         self.head = self.embed.T.copy()

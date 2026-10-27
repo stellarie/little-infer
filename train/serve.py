@@ -26,7 +26,9 @@ from eval import load_run
 EOS = 1
 TEMP_MIN, TEMP_MAX = 0.05, 1.5
 # Top-1 agreement with torch, run F, 2000 val positions:
-# gemm f32 1.0000, gemm q8 0.9935, vk f32 1.0000, vk q8 0.9675.
+# gemm f32 1.0000, gemm q8 0.9810, vk f32 1.0000, vk q8 0.9675.
+# gemm q8 is the int8 path at M=1 with 128-value activation scales.
+# Per-row scales gave 0.9710. The deq path gave 0.9935.
 # A format is the default when agreement is 0.98 or more.
 DEFAULT_QUANT = {"gemm": "q8", "vk": "f32"}
 
