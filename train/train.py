@@ -1,11 +1,15 @@
-"""Train littlest for E1. Run F is fp32. Run T is ternary QAT.
+"""Train littlest for E1. Run F is fp32. Run T is ternary QAT. Run M is fp32
+with a top-2 routed MoE FFN of 8 experts.
 
     uv run --project train python train/train.py --run F
     uv run --project train python train/train.py --run T --matmul torch --device gpu
     uv run --project train python train/train.py --run F --smoke 20
+    uv run --project train python train/train.py --run M --smoke 500
 
 The defaults are ``--device cpu --matmul gemm``. Run T is ternary and the gemm
-kernel needs a dense model, so run T needs ``--matmul torch``.
+kernel needs a dense model, so run T needs ``--matmul torch``. Run M needs
+``--matmul gemm`` or ``torch``. Its training loss adds ``moe_aux`` times the
+balance term. The logged train loss is the cross-entropy alone.
 Both runs use the same init seed, data seed, batch, schedule, and token budget.
 Only --run changes the forward pass.
 """
@@ -59,7 +63,7 @@ def cpu_state(model):
 
 def build_parser():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--run", required=True, choices=["F", "T"])
+    ap.add_argument("--run", required=True, choices=["F", "T", "M"])
     ap.add_argument("--tokens", type=float, default=150e6)
     ap.add_argument("--batch", type=int, default=8,
                     help="sequences per optimizer step")
@@ -114,7 +118,10 @@ def main():
     accum = args.batch // args.micro
     tokens_per_step = args.batch * CTX
     total = args.smoke or int(args.tokens // tokens_per_step)
-    cfg = Config(ternary=args.run == "T")
+    if args.run == "M":
+        cfg = Config(moe_experts=8, moe_topk=2, moe_ffn=512, moe_aux=0.01)
+    else:
+        cfg = Config(ternary=args.run == "T")
     torch.manual_seed(args.init_seed)
     model = Decoder(cfg).to(device)
     try:
@@ -170,7 +177,7 @@ def main():
     emit({"event": "config", **run_cfg})
     gpu = GpuSampler()
     win = Window()
-    losses, gnorms = [], []
+    losses, gnorms, auxes = [], [], []
     t_train, t_other = 0.0, 0.0
     cores_acc, gpu_acc, sys_acc = [], [], []
     peak_rss = 0.0
@@ -186,17 +193,23 @@ def main():
             index_log.add(ids)
         opt.zero_grad()
         step_loss = None
+        step_aux = torch.zeros(())
         for i in range(accum):
             b = gather(train_tok, ids[i * args.micro:(i + 1) * args.micro]).to(device)
             logits = model(b[:, :-1])
             loss = F.cross_entropy(logits.reshape(-1, cfg.vocab_size),
                                    b[:, 1:].reshape(-1)) / accum
+            ce = loss.detach()
+            if cfg.moe_experts:
+                loss = loss + cfg.moe_aux * model.aux_loss / accum
+                step_aux = step_aux + model.aux_loss.detach() / accum
             loss.backward()
-            step_loss = loss.detach() if step_loss is None else step_loss + loss.detach()
+            step_loss = ce if step_loss is None else step_loss + ce
         gn = torch.nn.utils.clip_grad_norm_(params, args.clip)
         opt.step()
         losses.append(step_loss)
         gnorms.append(gn.detach())
+        auxes.append(step_aux)
         # One host sync per step bounds the GPU work in flight, and with it GPU memory.
         step_loss.cpu()
 
@@ -225,6 +238,8 @@ def main():
                    "lr": opt.lr, "tok_s": round(n_tok / dt, 1),
                    "cpu_cores": cores, "sys_cpu_pct": sys_pct,
                    "gpu_pct": gpu_pct, "gpu_mb": gpu_mb, "rss_mb": rss_mb()}
+            if cfg.moe_experts:
+                rec["aux"] = round(float(torch.stack(auxes).mean()), 4)
             emit(rec)
             if not np.isfinite(lv).all() or lv.max() > 20.0:
                 emit({"event": "diverged", "step": done})
@@ -234,17 +249,22 @@ def main():
                 sys_acc.append(sys_pct)
                 if gpu_pct is not None:
                     gpu_acc.append(gpu_pct)
-            losses, gnorms = [], []
+            losses, gnorms, auxes = [], [], []
             win.mark()
             t_mark = time.perf_counter()
 
         if done % args.val_every == 0 or done == total:
             t0 = time.perf_counter()
+            counts = []
             vl = last_val = evaluate(model, val_tok, val_ids, device,
-                                     batch=args.eval_batch, ctx=CTX)
-            emit({"event": "val", "step": done, "tokens": done * tokens_per_step,
-                  "val_nats": round(vl, 4), "val_bpb": round(bits_per_byte(vl), 4),
-                  "val_seconds": round(time.perf_counter() - t0, 1)})
+                                     batch=args.eval_batch, ctx=CTX, moe_counts=counts)
+            rec = {"event": "val", "step": done, "tokens": done * tokens_per_step,
+                   "val_nats": round(vl, 4), "val_bpb": round(bits_per_byte(vl), 4),
+                   "val_seconds": round(time.perf_counter() - t0, 1)}
+            if counts:
+                rec["moe_imbalance"] = [round(float(c.max() * len(c) / c.sum()), 3)
+                                        for c in counts]
+            emit(rec)
             t_other += time.perf_counter() - t0
             t_mark = time.perf_counter()
             win.mark()

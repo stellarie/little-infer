@@ -214,3 +214,24 @@ def test_dense_checkpoint_loads():
         logits = model(tokens)
     got = logits[0][golden["rows"]][:, golden["cols"]]
     torch.testing.assert_close(got, torch.tensor(golden["logits"]), rtol=1e-5, atol=1e-5)
+
+
+def test_evaluate_sums_expert_counts_over_batches():
+    """Run M logs imbalance over the whole val subset, not the last batch."""
+    import numpy as np
+    from engine import evaluate
+    torch.manual_seed(0)
+    model = M.Decoder(M.Config(**SMALL)).eval()
+    tokens = np.random.default_rng(0).integers(0, 128, size=8 * 33 + 1).astype(np.uint16)
+    counts = []
+    evaluate(model, tokens, list(range(8)), torch.device("cpu"), batch=3, ctx=32, moe_counts=counts)
+    assert len(counts) == SMALL["n_layers"]
+    assert all(int(c.sum()) == 8 * 32 * SMALL["moe_topk"] for c in counts)
+    plain = evaluate(model, tokens, list(range(8)), torch.device("cpu"), batch=3, ctx=32)
+    assert plain == evaluate(model, tokens, list(range(8)), torch.device("cpu"), batch=3, ctx=32,
+                             moe_counts=[])
+
+
+def test_train_parser_accepts_run_m():
+    import train
+    assert train.build_parser().parse_args(["--run", "M"]).run == "M"

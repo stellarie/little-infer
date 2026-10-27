@@ -26,11 +26,13 @@ def get_device(name: str):
 
 
 @torch.no_grad()
-def evaluate(model, tokens, chunk_ids, device, batch: int = 32, ctx: int = 512):
+def evaluate(model, tokens, chunk_ids, device, batch: int = 32, ctx: int = 512,
+             moe_counts=None):
     """Mean cross-entropy in nats per token over the given chunks.
 
     The sum of per-batch losses runs in float64 on the host, so batch size
-    does not change the result beyond fp32 batch noise.
+    does not change the result beyond fp32 batch noise. An MoE model adds its
+    per-layer expert counts over all batches to the list ``moe_counts``.
     """
     was_training = model.training
     model.eval()
@@ -42,6 +44,12 @@ def evaluate(model, tokens, chunk_ids, device, batch: int = 32, ctx: int = 512):
                                b[:, 1:].reshape(-1), reduction="sum")
         total += float(loss.cpu())
         count += b[:, 1:].numel()
+        if moe_counts is not None and getattr(model, "moe_counts", None):
+            if not moe_counts:
+                moe_counts.extend(c.clone() for c in model.moe_counts)
+            else:
+                for acc, c in zip(moe_counts, model.moe_counts):
+                    acc += c
     model.train(was_training)
     return total / count
 
