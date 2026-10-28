@@ -200,6 +200,21 @@ def masked_loss(logits, targets, mask):
     return total / count.clamp(min=1.0)
 
 
+def micro_loss(model, x, y, mask, accum):
+    """Loss of one micro-batch, scaled to a share of the step.
+
+    An MoE model adds its balance term, weighted by ``moe_aux``, to the
+    cross entropy. A dense model returns the cross entropy alone.
+    """
+    # The gemm head returns a view made inside a custom Function.
+    # Autograd forbids an in-place edit of it, so edit a copy.
+    logits = chat.mask_logits(model(x), -1e9)
+    loss = masked_loss(logits, y, mask) / accum
+    if model.cfg.moe_experts > 0:
+        loss = loss + model.aux_loss * model.cfg.moe_aux / accum
+    return loss
+
+
 @torch.no_grad()
 def chat_val_loss(model, chat_set: ChatSet, device, batch: int = 16):
     """Mean chat loss on the assistant tokens of the validation split."""
@@ -393,8 +408,9 @@ def main():
     order = EpochOrder(chat_pool, args.data_seed)
     total = args.smoke or args.steps or max(1, math.ceil(args.epochs * chat_pool / n_chat))
 
-    def pretrain_val() -> float:
-        return evaluate(model, tokens, val_ids, device, batch=args.eval_batch, ctx=CTX)
+    def pretrain_val(counts=None) -> float:
+        return evaluate(model, tokens, val_ids, device, batch=args.eval_batch, ctx=CTX,
+                        moe_counts=counts)
 
     t0 = time.perf_counter()
     start = 0
@@ -506,11 +522,9 @@ def main():
         opt.zero_grad()
         step_loss = None
         for i in range(0, args.batch, args.micro):
-            # The gemm head returns a view made inside a custom Function.
-            # Autograd forbids an in-place edit of it, so edit a copy.
-            logits = chat.mask_logits(model(x[i:i + args.micro].to(device)), -1e9)
-            loss = masked_loss(logits, y[i:i + args.micro].to(device),
-                               m[i:i + args.micro].to(device)) / accum
+            loss = micro_loss(model, x[i:i + args.micro].to(device),
+                              y[i:i + args.micro].to(device),
+                              m[i:i + args.micro].to(device), accum)
             loss.backward()
             step_loss = loss.detach() if step_loss is None else step_loss + loss.detach()
         gn = torch.nn.utils.clip_grad_norm_(params, args.clip)
@@ -553,15 +567,20 @@ def main():
             win.mark()
 
         if done % args.val_every == 0 or done == total:
-            pre_now = pretrain_val()
+            counts = []
+            pre_now = pretrain_val(counts)
             chat_now = chat_val_loss(model, chat_val, device, args.eval_batch)
             dis_now = (chat_val_loss(model, distill_val, device, args.eval_batch)
                        if distill_val is not None else None)
-            emit({"event": "val", "step": done, "pretrain_nats": round(pre_now, 4),
-                  "pretrain_delta": round(pre_now - pre_base, 4),
-                  "pretrain_bpb": round(bits_per_byte(pre_now), 4),
-                  "chat_nats": None if chat_now is None else round(chat_now, 4),
-                  "distill_nats": None if dis_now is None else round(dis_now, 4)})
+            rec = {"event": "val", "step": done, "pretrain_nats": round(pre_now, 4),
+                   "pretrain_delta": round(pre_now - pre_base, 4),
+                   "pretrain_bpb": round(bits_per_byte(pre_now), 4),
+                   "chat_nats": None if chat_now is None else round(chat_now, 4),
+                   "distill_nats": None if dis_now is None else round(dis_now, 4)}
+            if counts:
+                rec["moe_imbalance"] = [round(float(c.max() * len(c) / c.sum()), 3)
+                                        for c in counts]
+            emit(rec)
             if pre_now - pre_base > args.forget_limit and not lr_reduced:
                 lr_peak, lr_reduced = 1e-4, True
                 emit({"event": "lr_reduced", "step": done, "pretrain_delta": round(pre_now - pre_base, 4),

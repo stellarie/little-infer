@@ -1,4 +1,4 @@
-"""Chat and pretraining validation loss for runs F and SFT, plus report samples.
+"""Chat and pretraining validation loss for runs F and any chat run, plus samples.
 
 Run F sees no chat data. Its chat loss is measured after the same embedding
 growth that run SFT starts from: the five new rows are the mean of the old rows
@@ -15,6 +15,10 @@ measures, and frees its model, and every number is printed as it lands.
 
     uv run --project train python train/sft_eval.py --run SFT
     uv run --project train python train/sft_eval.py --run SFT --samples
+    uv run --project train python train/sft_eval.py --run SFT_MINI \
+        --model train/runs/wikien/SFT_MINI/best.pt --samples --review-prompts
+
+Every run for which ``common.is_chat_run`` is true gets the chat template.
 """
 import argparse
 import gc
@@ -32,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import chat  # noqa: E402
 import chatformat as fmt  # noqa: E402
 import sft  # noqa: E402
-from common import CTX, RUNS, TOKENS, bits_per_byte, run_dir  # noqa: E402
+from common import CTX, RUNS, TOKENS, bits_per_byte, is_chat_run, run_dir  # noqa: E402
 from data import chunk_count, open_tokens, val_subset  # noqa: E402
 from engine import get_device  # noqa: E402
 
@@ -50,6 +54,18 @@ PROMPTS = [
     "Write a sentence with the word \"happy\".",
     "Say goodbye to me.",
 ]
+
+REVIEW_PROMPTS = [
+    "How many legs do 4 dogs have?",
+    "What is the capital of France?",
+    "Why is the sky blue?",
+    "Write a short poem about the moon.",
+    "Who was Albert Einstein?",
+    "If I have 10 apples and eat 3, how many are left?",
+    "What is 3 plus 4?",
+]
+REVIEW_SEED = 0
+REVIEW_REP_PENALTY = 1.1
 
 
 @torch.no_grad()
@@ -131,35 +147,37 @@ def load_f_chat_head(device, path: Path):
 
 
 def sample_replies(model, tok, run: str, device, prompts, n_new: int, temp: float,
-                   top_p: float, seed: int, impl=None) -> list:
-    """One reply per prompt. Run F continues the raw text; run SFT gets the template."""
+                   top_p: float, seed: int, impl=None, rep_penalty: float = 1.0) -> list:
+    """One reply per prompt. Run F continues the raw text; a chat run gets the template."""
     out = []
     model.eval()
     for prompt in prompts:
         gen = torch.Generator().manual_seed(seed)
-        if run == "SFT":
+        if is_chat_run(run):
             ids = fmt.chat_prompt(tok, [{"role": "user", "content": prompt}])
             stop = (fmt.END_ID, fmt.EOS_ID)
         else:
             ids = fmt.encode(tok, prompt)
             stop = (fmt.EOS_ID,)
         if impl is None:
-            new = list(chat.generate(model, ids, n_new, temp, top_p, gen, stop))
+            new = list(chat.generate(model, ids, n_new, temp, top_p, gen, stop,
+                                     rep_penalty=rep_penalty))
         else:
             new = list(chat.generate_backend(impl, model.cfg.ctx, ids, n_new, temp,
-                                             top_p, gen, stop))
+                                             top_p, gen, stop, rep_penalty=rep_penalty))
         text = tok.decode(new)
-        if run != "SFT":
+        if not is_chat_run(run):
             cut = text.find("\n\n")
             text = text if cut < 0 else text[:cut]
         out.append({"prompt": prompt, "reply": text.strip(), "new_tokens": len(new)})
     return out
 
 
-def main():
+def build_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", default="SFT",
-                    choices=["SFT", "F", "F2", "DISTILL", "DISTILL2", "DISTILL3"])
+                    help="run name; --model selects the checkpoint. A chat run name "
+                         "(see common.is_chat_run) gets the chat template")
     ap.add_argument("--model", default=None,
                     help="checkpoint to measure; default is train/runs/<run>/model.pt")
     ap.add_argument("--device", default=None, choices=["gpu", "cpu"],
@@ -176,12 +194,19 @@ def main():
     ap.add_argument("--chat-rows", type=int, default=0,
                     help="cap the chat validation rows at the first N; 0 means all")
     ap.add_argument("--samples", action="store_true", help="sample the 10 report prompts")
+    ap.add_argument("--review-prompts", action="store_true",
+                    help="with --samples, sample the 7 review prompts at seed 0 "
+                         "and repetition penalty 1.1")
     ap.add_argument("--n-new", type=int, default=120)
     ap.add_argument("--temp", type=float, default=0.7)
     ap.add_argument("--top-p", type=float, default=0.9)
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--no-save", action="store_true")
-    args = ap.parse_args()
+    return ap
+
+
+def main():
+    args = build_parser().parse_args()
 
     device_name = args.device or ("cpu" if args.backend == "gemm" else "gpu")
     if args.backend == "gemm" and device_name == "gpu":
@@ -257,22 +282,26 @@ def main():
 
     if args.samples:
         t0 = time.perf_counter()
-        samples = {"prompts": PROMPTS, "temp": args.temp, "top_p": args.top_p,
-                   "seed": args.seed, "max_new": args.n_new,
+        prompts, seed, penalty = PROMPTS, args.seed, 1.0
+        if args.review_prompts:
+            prompts, seed, penalty = REVIEW_PROMPTS, REVIEW_SEED, REVIEW_REP_PENALTY
+        samples = {"prompts": prompts, "temp": args.temp, "top_p": args.top_p,
+                   "seed": seed, "max_new": args.n_new, "rep_penalty": penalty,
                    "F": sample_replies(f_model, fmt.load_tokenizer(False), "F", device,
-                                       PROMPTS, args.n_new, args.temp, args.top_p,
-                                       args.seed, impl=impl_for(f_model))}
+                                       prompts, args.n_new, args.temp, args.top_p,
+                                       seed, impl=impl_for(f_model), rep_penalty=penalty)}
         del f_model
         gc.collect()
         sft_model, sft_tok, _ = load_sft(device, sft_path)
         samples["SFT"] = sample_replies(sft_model, sft_tok, args.run, device,
-                                        PROMPTS, args.n_new, args.temp, args.top_p,
-                                        args.seed, impl=impl_for(sft_model))
+                                        prompts, args.n_new, args.temp, args.top_p,
+                                        seed, impl=impl_for(sft_model),
+                                        rep_penalty=penalty)
         del sft_model
         gc.collect()
         samples["seconds"] = round(time.perf_counter() - t0, 1)
         res["samples"] = samples
-        for i, prompt in enumerate(PROMPTS):
+        for i, prompt in enumerate(prompts):
             print(f"--- [{i + 1}] {prompt}\n  F  : {samples['F'][i]['reply']!r}\n"
                   f"  {args.run}: {samples['SFT'][i]['reply']!r}", flush=True)
 
@@ -281,7 +310,8 @@ def main():
         out.write_text(json.dumps(res, indent=2, ensure_ascii=False), encoding="utf-8")
         print(f"wrote {out}", flush=True)
         if args.samples:
-            sp = run_dir(args.run) / "samples.json"
+            name = "samples_review.json" if args.review_prompts else "samples.json"
+            sp = run_dir(args.run) / name
             sp.write_text(json.dumps(samples, indent=2, ensure_ascii=False), encoding="utf-8")
             print(f"wrote {sp}", flush=True)
 

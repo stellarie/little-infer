@@ -8,6 +8,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 
+import chat as chat_module
 import chatformat as fmt
 import sft
 import train as train_script
@@ -15,6 +16,7 @@ from model import Config, Decoder
 
 TRAIN = Path(__file__).resolve().parents[1]
 BASE = dict(vocab_size=8192, hidden=64, n_layers=2, n_heads=4, n_kv_heads=1, ffn=128, ctx=512)
+MOE = dict(BASE, moe_experts=4, moe_topk=2, moe_ffn=32, moe_shared_ffn=32)
 
 
 @pytest.fixture(scope="module")
@@ -92,7 +94,8 @@ def test_epoch_order_uses_every_row_once_before_reshuffling():
     assert sorted(second + third) == list(range(10)), "second epoch is a fresh permutation"
 
 
-def test_sft_smoke_run_trains_and_saves_a_chat_checkpoint(tok, tmp_path):
+@pytest.mark.parametrize("cfg", [BASE, MOE], ids=["dense", "moe"])
+def test_sft_smoke_run_trains_and_saves_a_chat_checkpoint(tok, tmp_path, cfg):
     chat_dir = tmp_path / "chat"
     pairs = [(f"question {i}", f"answer {i}") for i in range(6)]
     write_chat_set(chat_dir, tok, pairs, split="train")
@@ -102,9 +105,9 @@ def test_sft_smoke_run_trains_and_saves_a_chat_checkpoint(tok, tmp_path):
     rng = np.random.default_rng(0)
     pre.write_bytes(rng.integers(0, 8192, size=96 * 513, dtype=np.uint16).tobytes())
     torch.manual_seed(0)
-    model = Decoder(Config(**BASE))
+    model = Decoder(Config(**cfg))
     init = tmp_path / "init.pt"
-    torch.save({"step": 0, "config": BASE, "state_dict": model.state_dict()}, init)
+    torch.save({"step": 0, "config": cfg, "state_dict": model.state_dict()}, init)
     out = tmp_path / "out"
     cmd = [sys.executable, str(TRAIN / "sft.py"), "--init", str(init),
            "--chat-dir", str(chat_dir), "--pretrain", str(pre), "--out", str(out),
@@ -124,10 +127,39 @@ def test_sft_smoke_run_trains_and_saves_a_chat_checkpoint(tok, tmp_path):
 
     ck = torch.load(out / "model.pt", map_location="cpu")
     assert ck["config"]["vocab_size"] == fmt.CHAT_VOCAB
-    assert ck["state_dict"]["embed.weight"].shape == (fmt.CHAT_VOCAB, BASE["hidden"])
+    assert ck["state_dict"]["embed.weight"].shape == (fmt.CHAT_VOCAB, cfg["hidden"])
     assert ck["chat_val_nats"] is not None
-    events = [json.loads(line)["event"] for line in (out / "log.jsonl").read_text().splitlines()]
+    records = [json.loads(line) for line in (out / "log.jsonl").read_text().splitlines()]
+    events = [r["event"] for r in records]
     assert events.count("train") == 3 and events[0] == "config" and events[-1] == "summary"
+    for rec in (r for r in records if r["event"] == "val"):
+        if "moe_experts" in cfg:
+            assert len(rec["moe_imbalance"]) == cfg["n_layers"]
+            assert all(1.0 <= v <= cfg["moe_experts"] for v in rec["moe_imbalance"])
+        else:
+            assert "moe_imbalance" not in rec
+
+
+def test_micro_loss_adds_aux_only_for_moe():
+    """Dense: the cross entropy over accum, exactly. MoE: plus aux_loss * moe_aux / accum."""
+    x = torch.randint(0, 8192, (2, 16), generator=torch.Generator().manual_seed(1))
+    y = torch.randint(0, 8192, (2, 16), generator=torch.Generator().manual_seed(2))
+    mask = torch.ones(2, 16)
+    mask[0, :5] = 0
+    for cfg in (BASE, MOE):
+        torch.manual_seed(0)
+        model = chat_module.resize_embedding(Decoder(Config(**cfg)))
+        got = sft.micro_loss(model, x, y, mask, 4)
+        ce = sft.masked_loss(chat_module.mask_logits(model(x), -1e9), y, mask) / 4
+        if "moe_experts" in cfg:
+            aux = model.aux_loss * model.cfg.moe_aux / 4
+            assert aux > 0 and not torch.equal(got, ce)
+            assert torch.equal(got, ce + aux)
+            got.backward()
+            assert model.blocks[0].mlp.router.grad.abs().sum() > 0
+        else:
+            assert torch.equal(got, ce)
+            assert float(model.aux_loss) == 0.0
 
 
 def test_mix_counts_takes_exact_shares_and_refuses_a_rounded_one():
@@ -338,3 +370,34 @@ def test_gpu_with_torch_matmul_still_trains(tok, tmp_path):
     config = json.loads((out / "log.jsonl").read_text().splitlines()[0])
     assert (config["device"], config["matmul"]) == ("gpu", "torch")
     assert json.loads((out / "summary.json").read_text())["steps"] == 2
+
+
+def test_sft_eval_uses_chat_template_for_chat_runs(tok, monkeypatch):
+    """Acceptance item 3: any chat run name gets the template; a raw run does not."""
+    import types
+
+    import sft_eval
+    args = sft_eval.build_parser().parse_args(
+        ["--run", "SFT_MINI", "--model", "runs/wikien/SFT_MINI/best.pt", "--review-prompts"])
+    assert args.run == "SFT_MINI" and args.review_prompts
+
+    seen = {}
+
+    def fake_generate(model, ids, n_new, temp, top_p, gen, stop, rep_penalty=1.0, **_):
+        seen.update(ids=list(ids), stop=tuple(stop), rep=rep_penalty)
+        return iter([])
+
+    monkeypatch.setattr(sft_eval.chat, "generate", fake_generate)
+    model = types.SimpleNamespace(eval=lambda: None, cfg=types.SimpleNamespace(ctx=512))
+    chat_ids = fmt.chat_prompt(tok, [{"role": "user", "content": "hi"}])
+    for run in ("SFT", "SFT_MINI", "DISTILL3"):
+        sft_eval.sample_replies(model, tok, run, "cpu", ["hi"], 4, 0.7, 0.9, 0)
+        assert seen["ids"] == list(chat_ids) and seen["stop"] == (fmt.END_ID, fmt.EOS_ID), run
+    for run in ("F", "F2"):
+        sft_eval.sample_replies(model, tok, run, "cpu", ["hi"], 4, 0.7, 0.9, 0)
+        assert seen["ids"] == list(fmt.encode(tok, "hi")) and seen["stop"] == (fmt.EOS_ID,), run
+    sft_eval.sample_replies(model, tok, "SFT_MINI", "cpu", ["hi"], 4, 0.7, 0.9, 0, rep_penalty=1.1)
+    assert seen["rep"] == 1.1
+    assert len(sft_eval.REVIEW_PROMPTS) == 7
+    assert sft_eval.REVIEW_PROMPTS[0] == "How many legs do 4 dogs have?"
+    assert sft_eval.REVIEW_PROMPTS[-1] == "What is 3 plus 4?"
