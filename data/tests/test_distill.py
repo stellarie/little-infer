@@ -207,6 +207,42 @@ def test_generate_writes_one_line_per_answer_and_skips_finished_ids(tmp_path):
     assert len(answers.read_text(encoding="utf-8").splitlines()) == 4
 
 
+def test_exclude_answers_skips_answered_ids(tmp_path):
+    """Ids in an excluded answers file are never sent, kept or dropped."""
+    rows = [{"id": f"p{i}", "source": "seed", "prompt": f"question {i}"} for i in range(6)]
+    old = tmp_path / "old.jsonl"
+    old.write_text("\n".join(json.dumps({"id": i, "kept": k}) for i, k in
+                             (("p0", True), ("p2", False), ("p4", True))) + "\n",
+                   encoding="utf-8")
+
+    class Spy(gen.FakeTeacher):
+        sent = []
+
+        def complete(self, prompt):
+            self.sent.append(prompt)
+            return super().complete(prompt)
+
+    counts = gen.generate(rows, tmp_path / "new.jsonl", Spy(["A cow says moo."]),
+                          exclude_ids=gen.done_ids(old))
+    assert sorted(Spy.sent) == ["question 1", "question 3", "question 5"]
+    assert counts["skipped"] == 3 and counts["attempted"] == 3
+
+    prompts_file = tmp_path / "prompts.jsonl"
+    prompts_file.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    other = tmp_path / "other.jsonl"
+    other.write_text(json.dumps({"id": "p5"}) + "\n", encoding="utf-8")
+    out = tmp_path / "cli.jsonl"
+    cmd = [sys.executable, str(DATA / "distill_gen.py"), "--fake", "--prompts", str(prompts_file),
+           "--answers", str(out), "--exclude-answers", str(old), "--exclude-answers", str(other)]
+    run = subprocess.run(cmd, capture_output=True, text=True, cwd=str(DATA.parent))
+    assert run.returncode == 0, run.stdout + run.stderr
+    ids = {json.loads(line)["id"] for line in out.read_text(encoding="utf-8").splitlines()}
+    assert ids == {"p1", "p3"}
+    missing = subprocess.run(cmd[:-1] + [str(tmp_path / "nope.jsonl")], capture_output=True,
+                             text=True, cwd=str(DATA.parent))
+    assert missing.returncode != 0 and "not found" in missing.stdout + missing.stderr
+
+
 def test_generate_keeps_finished_answers_when_the_teacher_crashes(tmp_path):
     rows = [{"id": f"p{i}", "source": "seed", "prompt": f"question {i}"} for i in range(5)]
     answers = tmp_path / "answers.jsonl"

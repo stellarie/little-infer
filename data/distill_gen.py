@@ -34,6 +34,10 @@ drop counts are reproducible and a restart does not pay for them twice.
 
     uv run --project data python data/distill_gen.py --fake --limit 5
     uv run --project data python data/distill_gen.py --limit 200
+    uv run --project data python data/distill_gen.py --exclude-answers OLD_ANSWERS.jsonl
+
+``--exclude-answers PATH`` skips every prompt id that PATH holds, kept or
+dropped. Repeat it for more files. Those ids are never sent to the teacher.
 
 ``--fake`` replaces the network with canned answers. It is for tests and for a
 pipeline check with the GPU resting. ``--fake-answer TEXT`` replaces the canned
@@ -288,7 +292,7 @@ def append_jsonl(path: Path, record: dict) -> None:
 
 def generate(prompts, answers_path, teacher, limit=None, log=None, log_every=25,
              streams=1, pause_every_s=0.0, pause_s=0.0, max_kept=None,
-             clock=time.monotonic, sleep=time.sleep) -> dict:
+             clock=time.monotonic, sleep=time.sleep, exclude_ids=()) -> dict:
     """Answer the prompts that are not in the answers file yet.
 
     With ``streams`` above 1 the prompts run in waves of that size, so that many
@@ -299,9 +303,11 @@ def generate(prompts, answers_path, teacher, limit=None, log=None, log_every=25,
     ``max_kept`` stops the run once that many answers are kept. The check runs
     between waves, so the count can pass the target by at most ``streams - 1``.
 
+    ``exclude_ids`` are prompt ids that are never requested. They count as skipped.
+
     Raises when the teacher fails, after the answers already written are on disk.
     """
-    have = done_ids(answers_path)
+    have = done_ids(answers_path) | set(exclude_ids)
     todo = [p for p in prompts if p["id"] not in have]
     skipped = len(prompts) - len(todo)
     if limit:
@@ -398,6 +404,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--prompts", type=Path, default=PROMPTS)
     ap.add_argument("--answers", "--out", type=Path, default=ANSWERS)
+    ap.add_argument("--exclude-answers", type=Path, action="append", default=[],
+                    help="skip every prompt id in this answers file; repeatable")
     ap.add_argument("--base-url", default=DEFAULT_BASE_URL)
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--limit", type=int, default=0,
@@ -435,12 +443,21 @@ def main():
                               args.max_tokens, args.timeout, args.retries)
         print(f"teacher: {args.model} at {args.base_url}/v1/chat/completions", flush=True)
 
+    exclude = set()
+    for path in args.exclude_answers:
+        if not path.exists():
+            sys.exit(f"--exclude-answers file not found: {path}")
+        exclude |= done_ids(path)
+    if args.exclude_answers:
+        print(f"excluding {len(exclude)} answered ids from "
+              f"{len(args.exclude_answers)} file(s)", flush=True)
+
     counts = generate(prompts, args.answers, teacher, args.limit or None,
                       log=lambda s: print(s, flush=True), log_every=args.log_every,
                       streams=args.streams,
                       pause_every_s=args.pause_every_min * 60,
                       pause_s=args.pause_min * 60,
-                      max_kept=args.max_kept or None)
+                      max_kept=args.max_kept or None, exclude_ids=exclude)
     print(json.dumps(counts, indent=2), flush=True)
 
 

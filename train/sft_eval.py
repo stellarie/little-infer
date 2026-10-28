@@ -17,6 +17,8 @@ measures, and frees its model, and every number is printed as it lands.
     uv run --project train python train/sft_eval.py --run SFT --samples
     uv run --project train python train/sft_eval.py --run SFT_MINI \
         --model train/runs/wikien/SFT_MINI/best.pt --samples --review-prompts
+    uv run --project train python train/sft_eval.py --run SFT_MINI2 \
+        --model train/runs/wikien/SFT_MINI2/best.pt --samples --prompts-file PROMPTS.txt
 
 Every run for which ``common.is_chat_run`` is true gets the chat template.
 """
@@ -173,6 +175,23 @@ def sample_replies(model, tok, run: str, device, prompts, n_new: int, temp: floa
     return out
 
 
+def pick_prompts(args):
+    """The sample prompts, seed, and repetition penalty for these arguments.
+
+    ``--prompts-file`` reads one prompt per non-empty line. It and
+    ``--review-prompts`` both sample at the review seed and penalty.
+    """
+    if args.prompts_file:
+        lines = Path(args.prompts_file).read_text(encoding="utf-8").splitlines()
+        prompts = [line.strip() for line in lines if line.strip()]
+        if not prompts:
+            raise SystemExit(f"{args.prompts_file} holds no prompts")
+        return prompts, REVIEW_SEED, REVIEW_REP_PENALTY
+    if args.review_prompts:
+        return REVIEW_PROMPTS, REVIEW_SEED, REVIEW_REP_PENALTY
+    return PROMPTS, args.seed, 1.0
+
+
 def build_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", default="SFT",
@@ -197,6 +216,9 @@ def build_parser():
     ap.add_argument("--review-prompts", action="store_true",
                     help="with --samples, sample the 7 review prompts at seed 0 "
                          "and repetition penalty 1.1")
+    ap.add_argument("--prompts-file", type=Path, default=None,
+                    help="with --samples, sample each line of this file instead, "
+                         "at the review seed and penalty")
     ap.add_argument("--n-new", type=int, default=120)
     ap.add_argument("--temp", type=float, default=0.7)
     ap.add_argument("--top-p", type=float, default=0.9)
@@ -282,9 +304,7 @@ def main():
 
     if args.samples:
         t0 = time.perf_counter()
-        prompts, seed, penalty = PROMPTS, args.seed, 1.0
-        if args.review_prompts:
-            prompts, seed, penalty = REVIEW_PROMPTS, REVIEW_SEED, REVIEW_REP_PENALTY
+        prompts, seed, penalty = pick_prompts(args)
         samples = {"prompts": prompts, "temp": args.temp, "top_p": args.top_p,
                    "seed": seed, "max_new": args.n_new, "rep_penalty": penalty,
                    "F": sample_replies(f_model, fmt.load_tokenizer(False), "F", device,
@@ -310,7 +330,8 @@ def main():
         out.write_text(json.dumps(res, indent=2, ensure_ascii=False), encoding="utf-8")
         print(f"wrote {out}", flush=True)
         if args.samples:
-            name = "samples_review.json" if args.review_prompts else "samples.json"
+            review = args.review_prompts or args.prompts_file
+            name = "samples_review.json" if review else "samples.json"
             sp = run_dir(args.run) / name
             sp.write_text(json.dumps(samples, indent=2, ensure_ascii=False), encoding="utf-8")
             print(f"wrote {sp}", flush=True)

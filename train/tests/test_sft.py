@@ -401,3 +401,40 @@ def test_sft_eval_uses_chat_template_for_chat_runs(tok, monkeypatch):
     assert len(sft_eval.REVIEW_PROMPTS) == 7
     assert sft_eval.REVIEW_PROMPTS[0] == "How many legs do 4 dogs have?"
     assert sft_eval.REVIEW_PROMPTS[-1] == "What is 3 plus 4?"
+
+
+def test_prompts_file_samples_each_line(tok, tmp_path, monkeypatch):
+    """--prompts-file replaces the prompt list: one sample per line, in file order."""
+    import types
+
+    import sft_eval
+    path = tmp_path / "prompts.txt"
+    path.write_text("What do bees do?\n\n  Why do cats purr?  \nWhat is a volcano?\n",
+                    encoding="utf-8")
+    args = sft_eval.build_parser().parse_args(["--samples", "--prompts-file", str(path)])
+    prompts, seed, penalty = sft_eval.pick_prompts(args)
+    assert prompts == ["What do bees do?", "Why do cats purr?", "What is a volcano?"]
+    assert (seed, penalty) == (sft_eval.REVIEW_SEED, sft_eval.REVIEW_REP_PENALTY)
+
+    seen = []
+
+    def fake_generate(model, ids, n_new, temp, top_p, gen, stop, rep_penalty=1.0, **_):
+        seen.append((list(ids), int(gen.initial_seed()), rep_penalty))
+        return iter([])
+
+    monkeypatch.setattr(sft_eval.chat, "generate", fake_generate)
+    model = types.SimpleNamespace(eval=lambda: None, cfg=types.SimpleNamespace(ctx=512))
+    out = sft_eval.sample_replies(model, tok, "SFT_MINI2", "cpu", prompts, 4, 0.7, 0.9, seed,
+                                  rep_penalty=penalty)
+    assert [o["prompt"] for o in out] == prompts
+    assert [s[0] for s in seen] == [list(fmt.chat_prompt(tok, [{"role": "user", "content": q}]))
+                                    for q in prompts]
+    assert all(s[1] == 0 and s[2] == 1.1 for s in seen)
+
+    plain = sft_eval.build_parser().parse_args(["--samples"])
+    assert sft_eval.pick_prompts(plain) == (sft_eval.PROMPTS, 7, 1.0)
+    review = sft_eval.build_parser().parse_args(["--samples", "--review-prompts"])
+    assert sft_eval.pick_prompts(review) == (sft_eval.REVIEW_PROMPTS, 0, 1.1)
+    path.write_text("\n \n", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        sft_eval.pick_prompts(sft_eval.build_parser().parse_args(["--prompts-file", str(path)]))
