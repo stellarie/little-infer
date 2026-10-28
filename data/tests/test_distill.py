@@ -530,6 +530,13 @@ def test_launch_show_command_reads_the_script_in_the_given_directory(tmp_path):
     assert got == ["/opt/momo/llama-server", "--model", "/opt/momo/m.gguf", "--port", "8091"]
 
 
+def test_launch_passes_the_backend_to_the_script(tmp_path):
+    import distill_momo_launch as launch
+    (tmp_path / "start-momo.sh").write_text('echo /opt/momo/llama-server "$@"\n')
+    assert launch.show_command(tmp_path, "cpu")[-2:] == ["--backend", "cpu"]
+    assert "--backend" not in launch.show_command(tmp_path)
+
+
 def test_launch_requires_a_momo_directory(monkeypatch):
     monkeypatch.delenv("MOMO_DIR", raising=False)
     r = subprocess.run([sys.executable, str(DATA / "distill_momo_launch.py"), "--dry-run"],
