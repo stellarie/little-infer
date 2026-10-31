@@ -107,11 +107,11 @@ def test_round_to_f16_matches_numpy_half_including_ties():
 
 def test_gpu_quantizer_matches_cpu_quantizer():
     # A float32 -> float16 conversion that truncates would shift about half the
-    # scales. Skipped when no ROCm GPU is visible.
+    # scales. Skipped when no GPU is visible.
     try:
         dev = get_device("gpu")
     except RuntimeError as exc:
-        pytest.skip(f"no ROCm GPU: {exc}")
+        pytest.skip(f"no GPU: {exc}")
     g = torch.Generator().manual_seed(3)
     w = torch.randn(2048, 256, generator=g) * 0.02
     codes_c, d_c = ternary_quantize(w)

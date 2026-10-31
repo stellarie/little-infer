@@ -187,7 +187,10 @@ class MoE(nn.Module):
 
     def route(self, flat):
         probs = F.linear(flat, self.router).softmax(-1)
-        top_p, top_i = probs.topk(self.topk, dim=-1)
+        # DirectML cannot backprop topk or gather.
+        top_i = probs.detach().topk(self.topk, dim=-1).indices
+        pick = top_i.unsqueeze(-1) == torch.arange(self.experts, device=top_i.device)
+        top_p = (probs.unsqueeze(1) * pick.to(probs.dtype)).sum(-1)
         counts = torch.bincount(top_i.reshape(-1), minlength=self.experts)
         frac = counts.to(probs.dtype) / top_i.numel()
         self.aux = self.experts * (frac * probs.mean(0)).sum()

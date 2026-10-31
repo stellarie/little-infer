@@ -11,6 +11,7 @@ import torch.nn.functional as F
 import chatformat as fmt
 import sft
 import train as train_script
+from engine import get_device
 from model import Config, Decoder
 
 TRAIN = Path(__file__).resolve().parents[1]
@@ -314,7 +315,16 @@ def test_gpu_with_the_default_matmul_exits_naming_the_cpu_device(script, tmp_pat
     assert not (tmp_path / "o").exists(), "the guard fires before any run dir exists"
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a ROCm GPU")
+def _gpu_error():
+    """The reason get_device("gpu") fails on this host, or None when a GPU exists."""
+    try:
+        get_device("gpu")
+    except RuntimeError as exc:
+        return str(exc)
+    return None
+
+
+@pytest.mark.skipif(_gpu_error() is not None, reason="needs a GPU")
 def test_gpu_with_torch_matmul_still_trains(tok, tmp_path):
     """Acceptance 6: the GPU path survives the default change."""
     pairs = [(f"question {i}", f"answer {i}") for i in range(6)]

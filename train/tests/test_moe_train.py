@@ -9,6 +9,7 @@ loads and gives the logits of the revision before the MoE fields existed.
 import hashlib
 import json
 import math
+import sys
 from pathlib import Path
 
 import pytest
@@ -115,6 +116,43 @@ def _grads(cfg_kwargs, kind, b):
     loss.backward()
     grads = {n: p.grad.clone() for n, p in model.named_parameters()}
     return float(loss.detach()), float(model.aux_loss.detach()), grads, model
+
+
+def _topk_route(mlp, flat):
+    """The route before the one-hot rewrite: topk values straight from the autograd graph."""
+    probs = F.linear(flat, mlp.router).softmax(-1)
+    top_p, top_i = probs.topk(mlp.topk, dim=-1)
+    counts = torch.bincount(top_i.reshape(-1), minlength=mlp.experts)
+    frac = counts.to(probs.dtype) / top_i.numel()
+    aux = mlp.experts * (frac * probs.mean(0)).sum()
+    return top_p / top_p.sum(-1, keepdim=True), top_i, aux
+
+
+def _route_outputs(route, mlp, flat):
+    flat = flat.clone().requires_grad_(True)
+    mlp.router.grad = None
+    out = route(flat)
+    gate_w, top_i = out[0], out[1]
+    aux = out[2] if len(out) == 3 else mlp.aux
+    weights = torch.arange(1, gate_w.numel() + 1, dtype=gate_w.dtype).reshape(gate_w.shape)
+    (gate_w * weights).sum().add(3.0 * aux).backward()
+    return gate_w.detach(), top_i, aux.detach(), mlp.router.grad.clone(), flat.grad.clone()
+
+
+@pytest.mark.parametrize("case", ["random", "tied"])
+def test_route_matches_topk_reference_bitwise(case):
+    """The one-hot route gives the numerics of the topk route, ties included."""
+    torch.manual_seed(0)
+    mlp = M.MoE(M.Config(**SMALL))
+    torch.nn.init.normal_(mlp.router, std=0.5)
+    if case == "random":
+        flat = torch.randn(24, SMALL["hidden"], generator=torch.Generator().manual_seed(2))
+    else:
+        flat = torch.zeros(24, SMALL["hidden"])
+    got = _route_outputs(mlp.route, mlp, flat)
+    want = _route_outputs(lambda x: _topk_route(mlp, x), mlp, flat)
+    for name, g, w in zip(("gate", "indices", "aux", "router_grad", "input_grad"), got, want):
+        assert torch.equal(g, w), f"{case}: {name} differs from the topk route"
 
 
 @pytest.mark.parametrize("name,cfg", [("small", SMALL), ("run_m_width", RUN_M)])
@@ -273,7 +311,8 @@ def test_shared_expert_init():
         for w, want in ((blk.shared.gate_up.weight, 0.02), (blk.shared.down.weight, resid_std)):
             assert torch.isfinite(w).all()
             assert abs(w.std().item() / want - 1) < 0.10
-    golden = json.loads(INIT_GOLDEN.read_text())
+    # Each torch build draws different float bits.
+    golden = json.loads(INIT_GOLDEN.read_text())[sys.platform]
     for name, cfg in (("small", M.Config(vocab_size=64, hidden=32, n_layers=2, n_heads=2,
                                          n_kv_heads=1, ffn=64, ctx=16)),
                       ("default", M.Config())):

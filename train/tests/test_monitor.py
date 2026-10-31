@@ -1,7 +1,7 @@
-"""GpuSampler reads amdgpu sysfs counters and picks the card with the most VRAM."""
+"""SysfsGpuSampler reads amdgpu sysfs counters and picks the card with the most VRAM."""
 import time
 
-from monitor import GpuSampler
+from monitor import SysfsGpuSampler
 
 
 def card(root, name, vendor, vram, busy, used):
@@ -18,7 +18,7 @@ def test_sampler_picks_the_largest_amd_card_and_reports_its_window(tmp_path):
     card(tmp_path, "card0", "0x1002", 512 * 2**20, 3, 1_000_000)
     card(tmp_path, "card1", "0x1002", 8 * 2**30, 40, 3_000_000)
     card(tmp_path, "card2", "0x10de", 24 * 2**30, 99, 9_000_000)
-    gpu = GpuSampler(interval=0.05, root=tmp_path)
+    gpu = SysfsGpuSampler(interval=0.05, root=tmp_path)
     assert gpu.dev.parent.name == "card1"
     gpu.start()
     assert gpu.running
@@ -34,7 +34,7 @@ def test_sampler_picks_the_largest_amd_card_and_reports_its_window(tmp_path):
 
 def test_sampler_without_an_amd_card_reports_none(tmp_path):
     card(tmp_path, "card0", "0x10de", 24 * 2**30, 99, 9_000_000)
-    gpu = GpuSampler(interval=0.05, root=tmp_path)
+    gpu = SysfsGpuSampler(interval=0.05, root=tmp_path)
     gpu.start()
     gpu.stop()
     assert gpu.dev is None and not gpu.running

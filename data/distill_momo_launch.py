@@ -22,16 +22,36 @@ import sys
 from pathlib import Path
 
 DROPPED = ("--chat-template-file", "--chat-template-kwargs")
+GIT_BASH = Path("C:/Program Files/Git/bin/bash.exe")
 
 
 def show_command(momo: Path) -> list:
     """The command `start-momo.sh --show` prints, as an argument list."""
+    if sys.platform == "win32":
+        return _show_command_win32(momo)
+    return _show_command_posix(momo)
+
+
+def _show_command_posix(momo: Path) -> list:
     out = subprocess.run(["bash", "start-momo.sh", "--show"], cwd=momo,
                          capture_output=True, text=True, check=True).stdout
     command = shlex.split(out)
     if not command:
         raise SystemExit("start-momo.sh --show printed nothing")
     return command
+
+
+def _show_command_win32(momo: Path) -> list:
+    bash = str(GIT_BASH) if GIT_BASH.exists() else "bash"
+    env = {**os.environ, "CHERE_INVOKING": "1"}
+    out = subprocess.run([bash, "-lc", "bash start-momo.sh --show"], cwd=momo, env=env,
+                         capture_output=True, text=True, check=True).stdout
+    line = " ".join(out.split())
+    if not line:
+        raise SystemExit("start-momo.sh --show printed nothing")
+    # shlex would eat the Windows backslashes.
+    # No printed argument holds a space.
+    return [part.strip('"') for part in line.split(" ") if part.strip('"')]
 
 
 def rewrite(args: list, port: int, parallel: int) -> list:

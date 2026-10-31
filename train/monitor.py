@@ -1,8 +1,14 @@
 """Process CPU cores, system load, and GPU percent for a training window.
 
-GPU counters come from the amdgpu sysfs files once per second, following
-probe/worker.py::GpuSampler. sysfs counts the whole device, not one process.
+GPU counters come from the amdgpu sysfs files once per second on Linux,
+following probe/worker.py::GpuSampler. sysfs counts the whole device, not one
+process. On Windows they come from `typeperf` and count this process only:
+the busiest engine type of this process counts.
 """
+import csv
+import re
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -13,7 +19,14 @@ PROC = psutil.Process()
 AMD_VENDOR_ID = "0x1002"
 
 
-class GpuSampler:
+def make_gpu_sampler():
+    """The GPU sampler of this platform."""
+    if sys.platform == "win32":
+        return TypeperfGpuSampler()
+    return SysfsGpuSampler()
+
+
+class SysfsGpuSampler:
     def __init__(self, interval: float = 1.0, root: Path = Path("/sys/class/drm")):
         self.interval = interval
         self.dev = self._find_device(root)
@@ -78,6 +91,82 @@ class GpuSampler:
         if not utils:
             return None, None
         return round(sum(utils) / len(utils), 1), round(max(mems) / 1e6, 1)
+
+
+class TypeperfGpuSampler:
+    def __init__(self):
+        pid = PROC.pid
+        self.paths = [
+            rf"\GPU Engine(pid_{pid}_*)\Utilization Percentage",
+            rf"\GPU Process Memory(pid_{pid}_*)\Dedicated Usage",
+        ]
+        self.rows, self.header, self.proc = [], None, None
+        self._cursor = 0
+        self._lock = threading.Lock()
+
+    @property
+    def running(self) -> bool:
+        return self.proc is not None
+
+    def start(self):
+        try:
+            self.proc = subprocess.Popen(
+                ["typeperf", *self.paths, "-si", "1"],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        except OSError:
+            self.proc = None
+            return
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        try:
+            for row in csv.reader(self.proc.stdout):
+                if not row:
+                    continue
+                with self._lock:
+                    if self.header is None:
+                        self.header = row
+                    else:
+                        self.rows.append(row)
+        except ValueError:
+            pass  # stdout closed by stop()
+
+    def stop(self):
+        if self.proc is not None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+            self.proc.stdout.close()
+            self.proc = None
+
+    def window(self):
+        """Average busiest-engine percent and peak dedicated MB since the last call."""
+        with self._lock:
+            header, rows = self.header, self.rows[self._cursor:]
+            self._cursor = len(self.rows)
+        if not header or not rows:
+            return None, None
+        eng, mem = {}, []
+        for i, name in enumerate(header):
+            if "GPU Engine" in name:
+                m = re.search(r"engtype_(.*?)\)", name)
+                eng.setdefault(m.group(1) if m else "?", []).append(i)
+            elif "GPU Process Memory" in name:
+                mem.append(i)
+        utils, mems = [], []
+        for row in rows:
+            try:
+                utils.append(max(sum(float(row[i]) for i in idx)
+                                 for idx in eng.values()))
+                mems.append(sum(float(row[i]) for i in mem))
+            except (ValueError, IndexError):
+                continue
+        if not utils:
+            return None, None
+        return (round(sum(utils) / len(utils), 1),
+                round(max(mems) / 1e6, 1) if mems else None)
 
 
 class Window:
