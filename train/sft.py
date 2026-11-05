@@ -36,7 +36,7 @@ from common import CTX, RUNS, TOKENS, bits_per_byte, run_dir  # noqa: E402
 from data import chunk_count, gather, val_subset  # noqa: E402
 from engine import evaluate, get_device  # noqa: E402
 from model import Config, Decoder, count_params, set_matmul  # noqa: E402
-from monitor import GpuSampler, Window, rss_mb  # noqa: E402
+from monitor import Window, make_gpu_sampler, rss_mb  # noqa: E402
 from optim import ManualAdamW  # noqa: E402
 
 EXIT_DIVERGED = 3
@@ -470,7 +470,7 @@ def main():
     print(f"baseline pretraining loss {pre_base:.4f} nats, chat loss "
           f"{'n/a' if chat_base is None else f'{chat_base:.4f}'}", flush=True)
 
-    gpu = GpuSampler()
+    gpu = make_gpu_sampler()
     win = Window()
     losses, gnorms, cpu_acc, gpu_acc = [], [], [], []
     peak_rss = 0.0

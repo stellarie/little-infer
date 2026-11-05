@@ -36,7 +36,7 @@ from common import CTX, RUNS, TOKENS, bits_per_byte  # noqa: E402
 from data import chunk_count, gather, open_tokens, val_subset  # noqa: E402
 from engine import evaluate, get_device  # noqa: E402
 from model import Config, Decoder, count_params  # noqa: E402
-from monitor import GpuSampler, Window, rss_mb  # noqa: E402
+from monitor import Window, make_gpu_sampler, rss_mb  # noqa: E402
 from optim import ManualAdamW  # noqa: E402
 
 CUR_STREAMS = 12
@@ -211,7 +211,7 @@ def main() -> None:
         print(json.dumps(rec), flush=True)
 
     emit({"event": "config", **run_cfg})
-    gpu = GpuSampler()
+    gpu = make_gpu_sampler()
     win = Window()
     losses, gnorms = [], []
     t_train = 0.0

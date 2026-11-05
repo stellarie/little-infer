@@ -68,8 +68,15 @@ def keep_memory() -> bool:
 
     A step allocates tens of megabytes per layer. With the default mmap
     threshold each one costs page faults and a zeroing pass. Without it a
-    step ran 7 percent faster. Returns False where ``mallopt`` is absent.
+    step ran 7 percent faster. Returns False where ``mallopt`` is absent,
+    as on Windows.
     """
+    if sys.platform == "win32":
+        return False
+    return _keep_memory_glibc()
+
+
+def _keep_memory_glibc() -> bool:
     m_trim_threshold, m_mmap_max = -1, -4
     try:
         libc = ctypes.CDLL(None)

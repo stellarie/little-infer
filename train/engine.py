@@ -1,5 +1,6 @@
 """Validation loss, device selection, and greedy decoding shared by the scripts."""
 import os
+import sys
 
 # Navi 23 (gfx1032) runs the gfx1030 kernels. HIP reads this once, at the
 # first GPU query. Even a CPU backward() makes that query through autograd,
@@ -13,16 +14,38 @@ from data import gather  # noqa: E402
 
 
 def get_device(name: str):
-    """Map a --device name to a torch device. ``gpu`` is the ROCm device."""
+    """Map a --device name to a torch device.
+
+    ``gpu`` is the ROCm device on Linux and the DirectML device on Windows.
+    """
     if name == "cpu":
         return torch.device("cpu")
     if name == "gpu":
-        if not torch.cuda.is_available():
-            raise RuntimeError(
-                "--device gpu needs a visible ROCm GPU, but "
-                "torch.cuda.is_available() is False. Use --device cpu.")
-        return torch.device("cuda")
+        if sys.platform == "win32":
+            return _gpu_device_win32()
+        return _gpu_device_linux()
     raise ValueError(name)
+
+
+def _gpu_device_linux():
+    if not torch.cuda.is_available():
+        raise RuntimeError(
+            "--device gpu needs a visible ROCm GPU, but "
+            "torch.cuda.is_available() is False. Use --device cpu.")
+    return torch.device("cuda")
+
+
+def _gpu_device_win32():
+    try:
+        import torch_directml
+    except ImportError as exc:
+        raise RuntimeError(
+            "--device gpu on win32 needs the torch-directml package. "
+            "Run uv sync --project train, or use --device cpu.") from exc
+    if torch_directml.device_count() < 1:
+        raise RuntimeError(
+            "--device gpu found no DirectML device on win32. Use --device cpu.")
+    return torch_directml.device()
 
 
 @torch.no_grad()

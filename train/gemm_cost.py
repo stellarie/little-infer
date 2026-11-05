@@ -8,9 +8,11 @@ Compares, on one thread:
 The tied LM head stays fp32 in both runs. It is counted in a separate row.
 One forward pass runs the 24 trunk matrices in layer order, so the weights
 cycle through the cache the way a decode step does. M=1 is decode. M=512 is prefill.
-CPU time comes from CLOCK_PROCESS_CPUTIME_ID, as in gemm/bench/benchlib.py.
+CPU time comes from CLOCK_PROCESS_CPUTIME_ID on Linux and from
+QueryProcessCycleTime on Windows, as in gemm/bench/benchlib.py.
 """
 import argparse
+import ctypes
 import json
 import statistics
 import sys
@@ -35,6 +37,42 @@ class CpuClock:
 
     def now(self):
         return time.process_time()
+
+
+class WinCpuClock:
+    """Process CPU seconds over all threads, calibrated on one busy thread."""
+
+    kind = "QueryProcessCycleTime"
+
+    def __init__(self):
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.QueryProcessCycleTime.argtypes = [wintypes.HANDLE,
+                                              ctypes.POINTER(ctypes.c_ulonglong)]
+        self._k32, self._h, self._v = k32, k32.GetCurrentProcess(), ctypes.c_ulonglong()
+        c0, w0 = self._cycles(), time.perf_counter()
+        while time.perf_counter() - w0 < 0.4:
+            pass
+        self._rate = (self._cycles() - c0) / (time.perf_counter() - w0)
+
+    @property
+    def rate_ghz(self):
+        return self._rate / 1e9
+
+    def _cycles(self):
+        self._k32.QueryProcessCycleTime(self._h, ctypes.byref(self._v))
+        return self._v.value
+
+    def now(self):
+        return self._cycles() / self._rate
+
+
+def cpu_clock():
+    """The process CPU clock of this platform."""
+    if sys.platform == "win32":
+        return WinCpuClock()
+    return CpuClock()
 
 
 def real_cases(ig, model, tokens):
@@ -90,7 +128,7 @@ def main():
 
     torch.set_num_threads(1)
     ig = load_gemm()
-    clock = CpuClock()
+    clock = cpu_clock()
     val = open_tokens("val")
     ids = val_subset(chunk_count(len(val)))[:2]
     tokens = gather(val, ids)[:, :-1]
@@ -206,6 +244,8 @@ def main():
            "ctypes_call_overhead_us": noop_cpu * 1e6,
            "torch": torch.__version__, "numpy": np.__version__,
            "f_model": args.f_model, "t_model": args.t_model}
+    if hasattr(clock, "rate_ghz"):
+        res["clock_ghz"] = round(clock.rate_ghz, 3)
     Path(args.out).write_text(json.dumps(res, indent=2))
     print(json.dumps(summary, indent=2))
     print(f"machine CPU before {load_before}% after {load_after}%; wrote {args.out}")

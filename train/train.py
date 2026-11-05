@@ -35,7 +35,7 @@ from data import (IndexLog, Sampler, chunk_count, gather, open_tokens,  # noqa: 
 from engine import evaluate, get_device  # noqa: E402
 import gemm_autograd  # noqa: E402
 from model import Config, Decoder, active_params, count_params, set_matmul  # noqa: E402
-from monitor import GpuSampler, Window, rss_mb  # noqa: E402
+from monitor import Window, make_gpu_sampler, rss_mb  # noqa: E402
 from optim import ManualAdamW  # noqa: E402
 
 EXIT_DIVERGED = 3
@@ -182,7 +182,7 @@ def main():
         print(json.dumps(rec), flush=True)
 
     emit({"event": "config", **run_cfg})
-    gpu = GpuSampler()
+    gpu = make_gpu_sampler()
     win = Window()
     losses, gnorms, auxes = [], [], []
     t_train, t_other = 0.0, 0.0
