@@ -5,12 +5,15 @@ MoE with a shared expert, hidden 384, 8 layers, and 2 KV heads (MINI_CONFIG).
     uv run --project train python train/train.py --run F
     uv run --project train python train/train.py --run T --matmul torch --device gpu
     uv run --project train python train/train.py --run F --smoke 20
+    uv run --project train python train/train.py --run F --matmul vkstep --smoke 20
     uv run --project train python train/train.py --run M --smoke 500
 
 The defaults are ``--device cpu --matmul gemm``. Run T is ternary and the gemm
 kernel needs a dense model, so run T needs ``--matmul torch``. Runs M and MINI
 need ``--matmul gemm`` or ``torch``. Their training loss adds ``moe_aux`` times the
 balance term. The logged train loss is the cross-entropy alone.
+``--matmul vkstep`` runs the whole step on the Vulkan device (``vk_step.py``). It
+is for run F only, ignores ``--micro``, and cannot ``--resume``.
 Both runs use the same init seed, data seed, batch, schedule, and token budget.
 Only --run changes the forward pass.
 """
@@ -37,6 +40,7 @@ import gemm_autograd  # noqa: E402
 from model import Config, Decoder, active_params, count_params, set_matmul  # noqa: E402
 from monitor import Window, make_gpu_sampler, rss_mb  # noqa: E402
 from optim import ManualAdamW  # noqa: E402
+from vk_step import VkStepTrainer, check_config  # noqa: E402
 
 EXIT_DIVERGED = 3
 
@@ -72,7 +76,8 @@ def build_parser():
     ap.add_argument("--batch", type=int, default=8,
                     help="sequences per optimizer step")
     ap.add_argument("--micro", type=int, default=4,
-                    help="sequences per forward pass; GPU memory limit")
+                    help="sequences per forward pass; GPU memory limit; "
+                         "vkstep ignores it and runs the whole batch in one device step")
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--wd", type=float, default=0.1)
     ap.add_argument("--clip", type=float, default=1.0)
@@ -83,16 +88,18 @@ def build_parser():
     ap.add_argument("--ckpt-every", type=int, default=2000)
     ap.add_argument("--smoke", type=int, default=0,
                     help="run this many steps into runs/smoke_<run>")
-    ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--resume", action="store_true",
+                    help="continue from ckpt.pt; vkstep cannot, the device moments are not saved")
     ap.add_argument("--threads", type=int, default=None,
                     help="torch CPU threads, and kernel threads for --matmul gemm; "
                          "default 2, or one per physical core for gemm")
     ap.add_argument("--eval-batch", type=int, default=16)
     ap.add_argument("--device", default="cpu", choices=["gpu", "cpu"],
                     help="default cpu; gpu needs --matmul torch")
-    ap.add_argument("--matmul", default="gemm", choices=["torch", "gemm", "vk"],
+    ap.add_argument("--matmul", default="gemm", choices=["torch", "gemm", "vk", "vkstep"],
                     help="linear layers on the little_gemm f32 kernel (CPU only, default), "
-                         "or on torch; run T needs torch")
+                         "or on torch; run T needs torch; vkstep runs the whole step, clip and "
+                         "AdamW on the Vulkan device (run F only, torch does eval and checkpoints)")
     ap.add_argument("--tag", default="", help="suffix for the run directory")
     return ap
 
@@ -100,9 +107,26 @@ def build_parser():
 def main():
     args = build_parser().parse_args()
 
-    if args.matmul in ("gemm", "vk") and args.device != "cpu":
+    vkstep = args.matmul == "vkstep"
+    if args.matmul in ("gemm", "vk", "vkstep") and args.device != "cpu":
         sys.exit(f"--matmul {args.matmul} needs --device cpu, not --device {args.device}; "
                  f"the kernels keep torch tensors on the host")
+    if args.run == "M":
+        cfg = Config(moe_experts=8, moe_topk=2, moe_ffn=512, moe_aux=0.01)
+    elif args.run == "MINI":
+        cfg = Config(**MINI_CONFIG)
+    else:
+        cfg = Config(ternary=args.run == "T")
+    if vkstep:
+        if args.resume:
+            sys.exit("--matmul vkstep cannot --resume: the device AdamW moments are not saved, "
+                     "and a restart would silently reset them")
+        try:
+            check_config(cfg)
+        except ValueError as exc:
+            sys.exit(str(exc))
+        # One device step takes the whole batch, so there is no accumulation.
+        args.micro = args.batch
 
     if args.device == "cpu":
         # The first backward would otherwise start the ROCm runtime, about 6 s.
@@ -122,18 +146,13 @@ def main():
     accum = args.batch // args.micro
     tokens_per_step = args.batch * CTX
     total = args.smoke or int(args.tokens // tokens_per_step)
-    if args.run == "M":
-        cfg = Config(moe_experts=8, moe_topk=2, moe_ffn=512, moe_aux=0.01)
-    elif args.run == "MINI":
-        cfg = Config(**MINI_CONFIG)
-    else:
-        cfg = Config(ternary=args.run == "T")
     torch.manual_seed(args.init_seed)
     model = Decoder(cfg).to(device)
-    try:
-        set_matmul(args.matmul, model)
-    except ValueError as exc:
-        sys.exit(str(exc))
+    if not vkstep:
+        try:
+            set_matmul(args.matmul, model)
+        except ValueError as exc:
+            sys.exit(str(exc))
     gemm_autograd.set_threads(args.threads)
     if args.matmul == "gemm":
         gemm_autograd.keep_memory()
@@ -156,12 +175,22 @@ def main():
     ckpt_path = out / "ckpt.pt"
     if args.resume and ckpt_path.exists():
         ck = torch.load(ckpt_path, map_location="cpu")
+        if "opt" not in ck:
+            sys.exit(f"{ckpt_path} has no optimizer state (written by --matmul vkstep); "
+                     f"it cannot resume")
         model.load_state_dict(ck["state_dict"])
         opt.load_state_dict(ck["opt"])
         start = ck["step"]
         print(f"resumed {ckpt_path} at step {start}", flush=True)
     elif (out / "log.jsonl").exists():
         sys.exit(f"{out}/log.jsonl exists; pass --resume or remove the run dir")
+
+    trainer = None
+    if vkstep:
+        try:
+            trainer = VkStepTrainer(model, args.wd, args.batch, CTX, betas=opt.betas, eps=opt.eps)
+        except (ValueError, RuntimeError) as exc:
+            sys.exit(str(exc))
 
     run_cfg = {"run": args.run, "model": cfg.dict(), "params": count_params(model),
                "params_total": count_params(model), "params_active": active_params(model),
@@ -174,6 +203,8 @@ def main():
                "gemm_threads": args.threads if args.matmul == "gemm" else None,
                "torch": torch.__version__,
                "threads": torch.get_num_threads(), "start_step": start}
+    if trainer is not None:
+        run_cfg.update(micro_ignored=True, vkstep_attn=trainer.step.attn)
     log_f = open(out / "log.jsonl", "a", buffering=1)
 
     def emit(rec):
@@ -198,22 +229,30 @@ def main():
         ids = sampler.indexes(step)
         if step < hash_steps and start == 0:
             index_log.add(ids)
-        opt.zero_grad()
-        step_loss = None
         step_aux = torch.zeros(())
-        for i in range(accum):
-            b = gather(train_tok, ids[i * args.micro:(i + 1) * args.micro]).to(device)
-            logits = model(b[:, :-1])
-            loss = F.cross_entropy(logits.reshape(-1, cfg.vocab_size),
-                                   b[:, 1:].reshape(-1)) / accum
-            ce = loss.detach()
-            if cfg.moe_experts:
-                loss = loss + cfg.moe_aux * model.aux_loss / accum
-                step_aux = step_aux + model.aux_loss.detach() / accum
-            loss.backward()
-            step_loss = ce if step_loss is None else step_loss + ce
-        gn = torch.nn.utils.clip_grad_norm_(params, args.clip)
-        opt.step()
+        if trainer is not None:
+            try:
+                loss_f, gn_f = trainer.train_step(gather(train_tok, ids).numpy(), opt.lr, args.clip)
+            except FloatingPointError:
+                emit({"event": "diverged", "step": step + 1})
+                sys.exit(EXIT_DIVERGED)
+            step_loss, gn = torch.tensor(loss_f), torch.tensor(gn_f)
+        else:
+            opt.zero_grad()
+            step_loss = None
+            for i in range(accum):
+                b = gather(train_tok, ids[i * args.micro:(i + 1) * args.micro]).to(device)
+                logits = model(b[:, :-1])
+                loss = F.cross_entropy(logits.reshape(-1, cfg.vocab_size),
+                                       b[:, 1:].reshape(-1)) / accum
+                ce = loss.detach()
+                if cfg.moe_experts:
+                    loss = loss + cfg.moe_aux * model.aux_loss / accum
+                    step_aux = step_aux + model.aux_loss.detach() / accum
+                loss.backward()
+                step_loss = ce if step_loss is None else step_loss + ce
+            gn = torch.nn.utils.clip_grad_norm_(params, args.clip)
+            opt.step()
         losses.append(step_loss)
         gnorms.append(gn.detach())
         auxes.append(step_aux)
@@ -262,6 +301,8 @@ def main():
 
         if done % args.val_every == 0 or done == total:
             t0 = time.perf_counter()
+            if trainer is not None:
+                trainer.sync_to(model)
             counts = []
             vl = last_val = evaluate(model, val_tok, val_ids, device,
                                      batch=args.eval_batch, ctx=CTX, moe_counts=counts)
@@ -277,9 +318,12 @@ def main():
             win.mark()
         if done % args.ckpt_every == 0 or done == total:
             t0 = time.perf_counter()
-            save_atomic({"step": done, "config": cfg.dict(),
-                         "state_dict": cpu_state(model), "opt": opt.state_dict()},
-                        ckpt_path)
+            if trainer is not None:
+                trainer.sync_to(model)
+            ck = {"step": done, "config": cfg.dict(), "state_dict": cpu_state(model)}
+            if trainer is None:
+                ck["opt"] = opt.state_dict()
+            save_atomic(ck, ckpt_path)
             t_other += time.perf_counter() - t0
             t_mark = time.perf_counter()
             win.mark()
@@ -307,6 +351,8 @@ def main():
                "data_hash_first_1000": data_hash, "lr": args.lr}
     (out / "summary.json").write_text(json.dumps(summary, indent=2))
     emit({"event": "summary", **summary})
+    if trainer is not None:
+        trainer.close()
 
 
 if __name__ == "__main__":
