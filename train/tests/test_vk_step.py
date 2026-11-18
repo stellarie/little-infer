@@ -392,11 +392,18 @@ def test_given_a_state_of_another_kind_when_loaded_then_value_error_and_the_mome
 
 @pytest.fixture
 def run_in(tmp_path, monkeypatch, train_main):
-    """Runs train.main in a temporary run directory. Skips when the corpus is missing."""
-    try:
-        train_main.open_tokens("train")
-    except (OSError, ValueError) as exc:
-        pytest.skip(f"no training tokens: {exc}")
+    """Runs train.main in a temporary run directory on random token files, so no corpus is read."""
+    import common
+    import data
+    tokens = tmp_path / "tokens"
+    tokens.mkdir()
+    rng = np.random.default_rng(0)
+    # 64 train chunks cover 6 steps at batch 4. The 8 val chunks all go into the validation subset.
+    for split, chunks in (("train", 64), ("val", 8)):
+        rng.integers(0, M.Config().vocab_size, chunks * train_main.CTX + 1, dtype=np.uint16).tofile(tokens / f"{split}.bin")
+    monkeypatch.setattr(data, "TOKENS", tokens)
+    # bits_per_byte reads meta.json of the corpus in LITTLE_CORPUS, so fix the value it caches.
+    monkeypatch.setattr(common, "_bytes_per_token", 4.0)
     monkeypatch.setattr(train_main, "run_dir", lambda run, smoke=False: tmp_path / "run")
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "-1")
     threads = torch.get_num_threads()
