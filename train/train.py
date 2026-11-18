@@ -13,7 +13,11 @@ kernel needs a dense model, so run T needs ``--matmul torch``. Runs M and MINI
 need ``--matmul gemm`` or ``torch``. Their training loss adds ``moe_aux`` times the
 balance term. The logged train loss is the cross-entropy alone.
 ``--matmul vkstep`` runs the whole step on the Vulkan device (``vk_step.py``). It
-is for run F only, ignores ``--micro``, and cannot ``--resume``.
+is for run F only. It takes ``--micro`` sequences per device pass, defaulting to
+the whole ``--batch``, and it adds the passes into one optimizer step. Its
+checkpoints hold the device AdamW moments, so ``--resume`` works, but only from
+a checkpoint that ``--matmul vkstep`` wrote. The torch, gemm, and vk paths
+resume only from their own checkpoints.
 Both runs use the same init seed, data seed, batch, schedule, and token budget.
 Only --run changes the forward pass.
 """
@@ -75,9 +79,9 @@ def build_parser():
     ap.add_argument("--tokens", type=float, default=150e6)
     ap.add_argument("--batch", type=int, default=8,
                     help="sequences per optimizer step")
-    ap.add_argument("--micro", type=int, default=4,
+    ap.add_argument("--micro", type=int, default=None,
                     help="sequences per forward pass; GPU memory limit; "
-                         "vkstep ignores it and runs the whole batch in one device step")
+                         "default 4, or the whole --batch for vkstep")
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--wd", type=float, default=0.1)
     ap.add_argument("--clip", type=float, default=1.0)
@@ -89,7 +93,8 @@ def build_parser():
     ap.add_argument("--smoke", type=int, default=0,
                     help="run this many steps into runs/smoke_<run>")
     ap.add_argument("--resume", action="store_true",
-                    help="continue from ckpt.pt; vkstep cannot, the device moments are not saved")
+                    help="continue from ckpt.pt; the checkpoint must come from the same kind of "
+                         "run: vkstep, or one of the torch, gemm, and vk paths")
     ap.add_argument("--threads", type=int, default=None,
                     help="torch CPU threads, and kernel threads for --matmul gemm; "
                          "default 2, or one per physical core for gemm")
@@ -118,15 +123,12 @@ def main():
     else:
         cfg = Config(ternary=args.run == "T")
     if vkstep:
-        if args.resume:
-            sys.exit("--matmul vkstep cannot --resume: the device AdamW moments are not saved, "
-                     "and a restart would silently reset them")
         try:
             check_config(cfg)
         except ValueError as exc:
             sys.exit(str(exc))
-        # One device step takes the whole batch, so there is no accumulation.
-        args.micro = args.batch
+    if args.micro is None:
+        args.micro = args.batch if vkstep else 4
 
     if args.device == "cpu":
         # The first backward would otherwise start the ROCm runtime, about 6 s.
@@ -141,8 +143,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     device = get_device(args.device)
 
-    if args.batch % args.micro:
-        sys.exit("--batch must be a multiple of --micro")
+    if args.micro < 1 or args.batch % args.micro:
+        sys.exit("--batch must be a multiple of --micro, and --micro at least 1")
     accum = args.batch // args.micro
     tokens_per_step = args.batch * CTX
     total = args.smoke or int(args.tokens // tokens_per_step)
@@ -173,13 +175,24 @@ def main():
 
     start = 0
     ckpt_path = out / "ckpt.pt"
+    saved_opt = None
     if args.resume and ckpt_path.exists():
         ck = torch.load(ckpt_path, map_location="cpu")
-        if "opt" not in ck:
-            sys.exit(f"{ckpt_path} has no optimizer state (written by --matmul vkstep); "
+        saved_opt = ck.get("opt")
+        if saved_opt is None:
+            sys.exit(f"{ckpt_path} has no optimizer state (an older --matmul vkstep run wrote none); "
                      f"it cannot resume")
+        from_vkstep = isinstance(saved_opt, dict) and saved_opt.get("kind") == "vkstep"
+        if vkstep and not from_vkstep:
+            sys.exit(f"{ckpt_path} holds the optimizer state of a torch, gemm, or vk run; "
+                     f"--matmul vkstep cannot resume it")
+        if from_vkstep and not vkstep:
+            sys.exit(f"{ckpt_path} holds the optimizer state of a --matmul vkstep run; "
+                     f"resume it with --matmul vkstep")
+        # The trainer takes its parameters from the model, so the weights go in first.
         model.load_state_dict(ck["state_dict"])
-        opt.load_state_dict(ck["opt"])
+        if not vkstep:
+            opt.load_state_dict(saved_opt)
         start = ck["step"]
         print(f"resumed {ckpt_path} at step {start}", flush=True)
     elif (out / "log.jsonl").exists():
@@ -188,9 +201,16 @@ def main():
     trainer = None
     if vkstep:
         try:
-            trainer = VkStepTrainer(model, args.wd, args.batch, CTX, betas=opt.betas, eps=opt.eps)
+            trainer = VkStepTrainer(model, args.wd, args.batch, CTX, betas=opt.betas, eps=opt.eps,
+                                    micro=args.micro)
         except (ValueError, RuntimeError) as exc:
             sys.exit(str(exc))
+        if saved_opt is not None:
+            try:
+                trainer.load_opt_state(saved_opt)
+            except ValueError as exc:
+                trainer.close()
+                sys.exit(f"{ckpt_path}: {exc}")
 
     run_cfg = {"run": args.run, "model": cfg.dict(), "params": count_params(model),
                "params_total": count_params(model), "params_active": active_params(model),
@@ -204,7 +224,7 @@ def main():
                "torch": torch.__version__,
                "threads": torch.get_num_threads(), "start_step": start}
     if trainer is not None:
-        run_cfg.update(micro_ignored=True, vkstep_attn=trainer.step.attn)
+        run_cfg.update(vkstep_attn=trainer.step.attn)
     log_f = open(out / "log.jsonl", "a", buffering=1)
 
     def emit(rec):
@@ -320,9 +340,8 @@ def main():
             t0 = time.perf_counter()
             if trainer is not None:
                 trainer.sync_to(model)
-            ck = {"step": done, "config": cfg.dict(), "state_dict": cpu_state(model)}
-            if trainer is None:
-                ck["opt"] = opt.state_dict()
+            ck = {"step": done, "config": cfg.dict(), "state_dict": cpu_state(model),
+                  "opt": opt.state_dict() if trainer is None else trainer.opt_state()}
             save_atomic(ck, ckpt_path)
             t_other += time.perf_counter() - t0
             t_mark = time.perf_counter()
