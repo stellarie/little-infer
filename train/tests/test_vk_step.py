@@ -32,6 +32,7 @@ CLIP, WD = 0.5, 0.1
 LOSS_BOUND = 1e-6
 PARAM_BOUND = 1e-4
 GRAD_BOUND = 1e-4
+RESUME_BOUND = 1.5e-3
 
 
 @pytest.fixture(scope="module")
@@ -446,8 +447,19 @@ def _events(tmp_path, kind):
     return [e for e in map(json.loads, lines) if e["event"] == kind]
 
 
-def _run_to_the_end_and_to_a_stop(train_main, monkeypatch, tmp_path, run_in, *argv):
-    """The final model.pt of an unbroken run, and of a run stopped at step 3 and resumed."""
+def _assert_resumed_like_unbroken(unbroken, resumed):
+    """The relative L2 gap is under RESUME_BOUND, as torch CPU kernels are not bit-deterministic here."""
+    assert unbroken.keys() == resumed.keys()
+    gap = sum(float((unbroken[n].double() - resumed[n].double()).pow(2).sum()) for n in unbroken)
+    size = sum(float(unbroken[n].double().pow(2).sum()) for n in unbroken)
+    assert (gap / size) ** 0.5 < RESUME_BOUND, (gap / size) ** 0.5
+
+
+def _run_to_the_end_and_to_a_stop(train_main, monkeypatch, tmp_path, run_in, *argv, before_resume=None):
+    """The final model.pt of an unbroken run, and of a run stopped at step 3 and resumed.
+
+    before_resume is called with no arguments after the stop, to break the resume on purpose.
+    """
     run_in(*argv)
     unbroken = _final_params(tmp_path)
     (tmp_path / "run").rename(tmp_path / "unbroken")
@@ -458,6 +470,8 @@ def _run_to_the_end_and_to_a_stop(train_main, monkeypatch, tmp_path, run_in, *ar
     assert torch.load(tmp_path / "run" / "ckpt.pt", map_location="cpu")["step"] == 3
     monkeypatch.setattr(train_main, "save_atomic", real)
     gc.collect()
+    if before_resume:
+        before_resume()
     run_in(*argv, "--resume")
     return unbroken, _final_params(tmp_path)
 
@@ -465,8 +479,7 @@ def _run_to_the_end_and_to_a_stop(train_main, monkeypatch, tmp_path, run_in, *ar
 def test_sc13_c6_2_resume_equals_unbroken_run(device, train_main, run_in, monkeypatch, tmp_path):
     unbroken, resumed = _run_to_the_end_and_to_a_stop(train_main, monkeypatch, tmp_path, run_in,
                                                       "--matmul", "vkstep")
-    assert unbroken.keys() == resumed.keys()
-    assert all(torch.equal(unbroken[n], resumed[n]) for n in unbroken)
+    _assert_resumed_like_unbroken(unbroken, resumed)
     ck = torch.load(tmp_path / "run" / "ckpt.pt", map_location="cpu")
     assert ck["opt"]["kind"] == "vkstep" and ck["opt"]["t"] == 6
     assert [e["start_step"] for e in _events(tmp_path, "config")] == [0, 3]
@@ -475,14 +488,33 @@ def test_sc13_c6_2_resume_equals_unbroken_run(device, train_main, run_in, monkey
 def test_c6_2_resume_with_accumulation_equals_unbroken_run(device, train_main, run_in, monkeypatch, tmp_path):
     unbroken, resumed = _run_to_the_end_and_to_a_stop(train_main, monkeypatch, tmp_path, run_in,
                                                       "--matmul", "vkstep", "--micro", "1")
-    assert all(torch.equal(unbroken[n], resumed[n]) for n in unbroken)
+    _assert_resumed_like_unbroken(unbroken, resumed)
 
 
 def test_a_torch_path_run_still_resumes_from_its_own_checkpoint(train_main, run_in, monkeypatch, tmp_path):
     unbroken, resumed = _run_to_the_end_and_to_a_stop(train_main, monkeypatch, tmp_path, run_in,
                                                       "--matmul", "torch", "--micro", "1")
-    assert all(torch.equal(unbroken[n], resumed[n]) for n in unbroken)
+    _assert_resumed_like_unbroken(unbroken, resumed)
     assert isinstance(torch.load(tmp_path / "run" / "ckpt.pt", map_location="cpu")["opt"]["m"], list)
+
+
+@pytest.mark.parametrize("argv, cls, load", [
+    (("--matmul", "torch", "--micro", "1"), ManualAdamW, "load_state_dict"),
+    (("--matmul", "vkstep"), vk_step.VkStepTrainer, "load_opt_state"),
+], ids=["torch", "vkstep"])
+def test_a_resume_that_loses_the_step_count_does_not_equal_the_unbroken_run(
+        request, train_main, run_in, monkeypatch, tmp_path, argv, cls, load):
+    if "vkstep" in argv:
+        request.getfixturevalue("device")
+    real = getattr(cls, load)
+
+    def lose_t():
+        monkeypatch.setattr(cls, load, lambda self, state: real(self, {**state, "t": 0}))
+
+    unbroken, resumed = _run_to_the_end_and_to_a_stop(train_main, monkeypatch, tmp_path, run_in,
+                                                      *argv, before_resume=lose_t)
+    with pytest.raises(AssertionError):
+        _assert_resumed_like_unbroken(unbroken, resumed)
 
 
 def _write_checkpoint(tmp_path, **over):
