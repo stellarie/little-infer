@@ -576,6 +576,19 @@ def test_vkstep_validation_reads_the_device_weights(device, train_main, run_in, 
     assert val["val_nats"] != loss_of(initial)
 
 
+def test_given_a_finished_vkstep_run_then_the_trainer_is_closed_once(device, run_in, monkeypatch):
+    closed = []
+    real = vk_step.VkStepTrainer.close
+
+    def close(self):
+        closed.append(self)
+        real(self)
+
+    monkeypatch.setattr(vk_step.VkStepTrainer, "close", close)
+    run_in("--matmul", "vkstep")
+    assert len(closed) == 1
+
+
 def test_given_no_micro_when_a_torch_path_runs_then_micro_is_4_as_before(run_in, tmp_path):
     run_in("--matmul", "torch", "--batch", "8", "--smoke", "1")
     assert _events(tmp_path, "config")[0]["micro"] == 4
