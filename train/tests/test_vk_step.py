@@ -518,7 +518,8 @@ def test_given_a_vkstep_checkpoint_when_a_torch_path_resumes_then_exit_names_vks
 
 def test_given_a_checkpoint_without_opt_when_a_torch_path_resumes_then_exit_says_so(run_in, tmp_path):
     _write_checkpoint(tmp_path)
-    assert "no optimizer state" in _exit_of(run_in, "--matmul", "torch", "--micro", "1")
+    msg = _exit_of(run_in, "--matmul", "torch", "--micro", "1")
+    assert "no optimizer state" in msg and "--matmul torch" in msg
 
 
 def test_given_a_damaged_vkstep_state_when_resumed_then_exit_names_the_checkpoint(device, run_in, tmp_path):
@@ -548,6 +549,13 @@ def test_given_no_micro_when_a_torch_path_runs_then_micro_is_4_as_before(run_in,
 
 
 @pytest.mark.parametrize("micro", ["3", "0"])
-def test_given_a_micro_that_does_not_divide_the_batch_when_run_then_exit(run_in, micro):
+def test_given_a_micro_that_does_not_divide_the_batch_when_run_then_exit(run_in, tmp_path, micro):
     with pytest.raises(SystemExit, match="multiple of --micro"):
         run_in("--matmul", "vkstep", "--batch", "4", "--micro", micro)
+    assert not (tmp_path / "run").exists()
+
+
+def test_given_a_micro_that_does_not_divide_the_batch_on_a_torch_path_then_no_run_directory(run_in, tmp_path):
+    with pytest.raises(SystemExit, match="multiple of --micro"):
+        run_in("--matmul", "torch", "--batch", "4", "--micro", "3")
+    assert not (tmp_path / "run").exists()

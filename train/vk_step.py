@@ -22,6 +22,7 @@ import vk_autograd
 from model import Config
 
 DENSE_ONLY = "the vkstep path trains the dense fp32 decoder"
+STATE_KIND = "vkstep"
 
 
 def check_config(cfg: Config) -> None:
@@ -46,9 +47,6 @@ def dims_of(cfg: Config):
 
 def _params_of(model) -> dict:
     return {name: p.detach().cpu().numpy() for name, p in model.state_dict().items()}
-
-
-STATE_KIND = "vkstep"
 
 
 def _is_count(x) -> bool:

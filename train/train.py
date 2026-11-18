@@ -129,6 +129,8 @@ def main():
             sys.exit(str(exc))
     if args.micro is None:
         args.micro = args.batch if vkstep else 4
+    if args.micro < 1 or args.batch % args.micro:
+        sys.exit("--batch must be a multiple of --micro, and --micro at least 1")
 
     if args.device == "cpu":
         # The first backward would otherwise start the ROCm runtime, about 6 s.
@@ -143,8 +145,6 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     device = get_device(args.device)
 
-    if args.micro < 1 or args.batch % args.micro:
-        sys.exit("--batch must be a multiple of --micro, and --micro at least 1")
     accum = args.batch // args.micro
     tokens_per_step = args.batch * CTX
     total = args.smoke or int(args.tokens // tokens_per_step)
@@ -180,8 +180,7 @@ def main():
         ck = torch.load(ckpt_path, map_location="cpu")
         saved_opt = ck.get("opt")
         if saved_opt is None:
-            sys.exit(f"{ckpt_path} has no optimizer state (an older --matmul vkstep run wrote none); "
-                     f"it cannot resume")
+            sys.exit(f"{ckpt_path} has no optimizer state; --matmul {args.matmul} cannot resume it")
         from_vkstep = isinstance(saved_opt, dict) and saved_opt.get("kind") == "vkstep"
         if vkstep and not from_vkstep:
             sys.exit(f"{ckpt_path} holds the optimizer state of a torch, gemm, or vk run; "
