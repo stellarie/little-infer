@@ -550,6 +550,32 @@ def test_given_no_micro_when_vkstep_runs_then_micro_is_the_batch(device, run_in,
     assert _events(tmp_path, "config")[0]["micro"] == 4
 
 
+def test_vkstep_validation_reads_the_device_weights(device, train_main, run_in, tmp_path):
+    """The val event of a vkstep run holds the loss of the trained weights, not of the torch copy.
+
+    The validation at step 6 comes before the checkpoint of that step, so only its own sync puts the
+    device weights into the torch model. Without it the loss would be that of the initial weights.
+    """
+    import data
+    import engine
+    run_in("--matmul", "vkstep", "--val-every", "6")
+    (val,) = _events(tmp_path, "val")
+    assert val["step"] == 6
+    val_tok = data.open_tokens("val")
+    val_ids = data.val_subset(data.chunk_count(len(val_tok)))[:64]
+
+    def loss_of(model):
+        return round(engine.evaluate(model, val_tok, val_ids, engine.get_device("cpu"),
+                                     batch=16, ctx=train_main.CTX), 4)
+
+    trained = M.Decoder(M.Config())
+    trained.load_state_dict(_final_params(tmp_path))
+    torch.manual_seed(0)
+    initial = M.Decoder(M.Config())
+    assert val["val_nats"] == loss_of(trained)
+    assert val["val_nats"] != loss_of(initial)
+
+
 def test_given_no_micro_when_a_torch_path_runs_then_micro_is_4_as_before(run_in, tmp_path):
     run_in("--matmul", "torch", "--batch", "8", "--smoke", "1")
     assert _events(tmp_path, "config")[0]["micro"] == 4
