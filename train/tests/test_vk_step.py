@@ -119,7 +119,7 @@ def test_given_misaligned_hidden_when_built_then_value_error(device):
         vk_step.VkStepTrainer(_model(hidden=72, n_heads=4, ffn=128), WD, BATCH, SEQ)
 
 
-def test_c5_1_state_round_trip_is_exact(device):
+def test_sc10_c5_1_state_round_trip_is_exact(device):
     """The device copy of the init, then three steps, then sync_to: bit-equal to the device."""
     model = _model()
     trainer = vk_step.VkStepTrainer(model, WD, BATCH, SEQ)
@@ -139,7 +139,7 @@ def test_c5_1_state_round_trip_is_exact(device):
         trainer.close()
 
 
-def test_c5_2_loss_and_grads_match_torch(device):
+def test_sc11_c5_2_loss_and_grads_match_torch(device):
     model = _model()
     b = _batches(1)[0]
     trainer = vk_step.VkStepTrainer(model, WD, BATCH, SEQ)
@@ -224,7 +224,7 @@ def _trainer(model, micro=None, batch=BATCH):
     return vk_step.VkStepTrainer(model, WD, batch, SEQ, micro=micro)
 
 
-def test_c7_1_accumulated_step_matches_one_pass(device):
+def test_sc14_c7_1_accumulated_step_matches_one_pass(device):
     """Four sequences in one pass and in two passes of two: the same loss, norm and parameters."""
     batches = _batches(STEPS)
     one, two = _trainer(_model()), _trainer(_model(), micro=2)
@@ -455,7 +455,7 @@ def _run_to_the_end_and_to_a_stop(train_main, monkeypatch, tmp_path, run_in, *ar
     return unbroken, _final_params(tmp_path)
 
 
-def test_c6_2_resume_equals_unbroken_run(device, train_main, run_in, monkeypatch, tmp_path):
+def test_sc13_c6_2_resume_equals_unbroken_run(device, train_main, run_in, monkeypatch, tmp_path):
     unbroken, resumed = _run_to_the_end_and_to_a_stop(train_main, monkeypatch, tmp_path, run_in,
                                                       "--matmul", "vkstep")
     assert unbroken.keys() == resumed.keys()
@@ -527,7 +527,7 @@ def test_given_a_damaged_vkstep_state_when_resumed_then_exit_names_the_checkpoin
     assert "ckpt.pt" in msg and "m has the wrong names" in msg
 
 
-def test_micro_reaches_the_device_step(device, run_in, tmp_path):
+def test_sc15_micro_reaches_the_device_step(device, run_in, tmp_path):
     run_in("--matmul", "vkstep", "--batch", "4", "--micro", "2")
     (config,) = _events(tmp_path, "config")
     assert config["batch"] == 4 and config["micro"] == 2
