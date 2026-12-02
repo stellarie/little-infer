@@ -107,3 +107,19 @@ def test_missing_file_fails(env):
     write_slice(root, tok, train_ids, val_ids)
     (root / "val.bin").unlink()
     assert any("missing file" in f for f in check.run())
+
+
+def test_stray_specials_in_one_split_do_not_fail_other_split(env):
+    root, tok, train_ids, val_ids = env
+    meta = write_slice(root, tok, train_ids, val_ids, train_extra=[check.EOS])
+    meta["stray_special_tokens_in_text"] = 1
+    (root / "meta.json").write_text(json.dumps(meta))
+    assert check.run() == []
+
+
+def test_excess_eos_beyond_stray_specials_fails(env):
+    root, tok, train_ids, val_ids = env
+    meta = write_slice(root, tok, train_ids, val_ids, train_extra=[check.EOS, check.EOS])
+    meta["stray_special_tokens_in_text"] = 1
+    (root / "meta.json").write_text(json.dumps(meta))
+    assert any("eos count" in f for f in check.run())

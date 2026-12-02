@@ -84,7 +84,10 @@ def _rmsnorm(x, w, eps):
 
 
 def _silu(x):
-    return x / (1.0 + np.exp(-x))
+    pos = x >= 0
+    z = np.exp(np.where(pos, -x, x))
+    sig = np.where(pos, 1.0 / (1.0 + z), z / (1.0 + z))
+    return x * sig
 
 
 def _rope_tables(head_dim, max_len, theta):
@@ -217,7 +220,7 @@ class _KernelBackend:
             scores = scores - scores.max(-1, keepdims=True)
             probs = np.exp(scores)
             probs /= probs.sum(-1, keepdims=True)
-            y = np.einsum("hts,shd->thd", probs, vv).reshape(t, self.q_dim)
+            y = np.einsum("hts,shd->thd", probs, vv).reshape(t, self.q_dim).astype(np.float32, copy=False)
             x = x + self._gemm(y, ly["out"])
             h2 = _rmsnorm(x, ly["n2"], self.eps)
             gu = self._gemm(h2, ly["gate_up"])

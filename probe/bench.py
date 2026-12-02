@@ -49,7 +49,7 @@ def sync_env(env):
 def crash_site(err, code):
     """Name the innermost Python frame of a native crash."""
     kind = "segmentation fault" if "Segmentation fault" in err else "exit"
-    m = re.search(r'File "[^"]*/([^"/]+)", line (\d+) in (\S+)', err)
+    m = re.search(r'File "[^"]*[/\\]([^"/\\]+)", line (\d+) in (\S+)', err)
     where = f"{m.group(3)} ({m.group(1)}:{m.group(2)})" if m else "worker"
     return where, f"{kind}, exit code {code}"
 

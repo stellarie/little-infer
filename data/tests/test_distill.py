@@ -426,6 +426,40 @@ def test_keep_rows_excluding_drops_a_span_before_the_code_test(fmt):
     assert (scanned, skipped, dropped, kept) == (3, 2, 0, [2])
 
 
+def test_keep_rows_excluding_uses_decode_batch_and_skips_before_decoding(fmt):
+    """Skipped rows are never decoded and non-skipped rows use decode_batch once per batch."""
+    tok = prompts.load_tokenizer()
+    rows = [("What color is the sky?", "The sky is blue."),
+            ("Write a Python function that adds two numbers.", "def add(a, b): return a + b"),
+            ("Where do penguins live?", "In cold places near the sea.")]
+    ids, mask = [], []
+    for user, answer in rows:
+        i, m = fmt.pad(*fmt.conversation(tok, [(user, answer)]), 512)
+        ids.append(i)
+        mask.append(m)
+    ids = np.array(ids, dtype=np.uint16).reshape(-1, 512)
+    mask = np.array(mask, dtype=np.uint8).reshape(-1, 512)
+
+    class SpyTok:
+        def __init__(self, inner):
+            self.inner = inner
+            self.batch_sizes = []
+
+        def decode(self, *args, **kwargs):
+            raise AssertionError("decode() should not be called in keep_rows_excluding")
+
+        def decode_batch(self, sequences):
+            self.batch_sizes.append(len(sequences))
+            return self.inner.decode_batch(sequences)
+
+    spy = SpyTok(tok)
+    kept, dropped, skipped, scanned = chat_filter.keep_rows_excluding(
+        spy, ids, mask, skip=[(0, 2)], batch=2)
+    assert (scanned, skipped, dropped, kept) == (3, 2, 0, [2])
+    # Batch 0 ([0, 1]) is fully skipped -> 0 calls; Batch 1 ([2]) -> 1 call of size 1.
+    assert spy.batch_sizes == [1]
+
+
 def test_strip_web_claim_keeps_the_answer_and_drops_the_promise():
     text, changed, dropped = gen.strip_web_claim(
         "I will look up the answer for you. The dual of an icosahedron is a dodecahedron.")

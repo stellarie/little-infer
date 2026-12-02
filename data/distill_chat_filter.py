@@ -80,15 +80,21 @@ def keep_rows_excluding(tok, ids, mask, skip=(), limit=None, log=None, batch=204
     kept, dropped, skipped = [], 0, 0
     for start in range(0, n, batch):
         stop = min(start + batch, n)
-        texts = [prompt_of(tok, ids[i], mask[i]) for i in range(start, stop)]
-        for offset, text in enumerate(texts):
-            row = start + offset
+        rows_to_check, slices = [], []
+        for row in range(start, stop):
             if any(a <= row < b for a, b in skip):
                 skipped += 1
-            elif dp.is_code_request(text):
-                dropped += 1
-            else:
-                kept.append(row)
+                continue
+            cut = first_supervised(mask[row])
+            rows_to_check.append(row)
+            slices.append(ids[row, :cut].tolist() if cut > 0 else [])
+        if slices:
+            texts = tok.decode_batch(slices)
+            for row, text in zip(rows_to_check, texts):
+                if dp.is_code_request(text):
+                    dropped += 1
+                else:
+                    kept.append(row)
         if log and (stop == n or (start // batch) % 20 == 0):
             log(f"{stop}/{n} scanned, {len(kept)} kept, {dropped} code, {skipped} skipped")
     return kept, dropped, skipped, n

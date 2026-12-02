@@ -11,15 +11,17 @@ import torch.nn.functional as F
 
 import chatformat as fmt
 import common
-from model import Config, Decoder, apply_rope
+from model import Config, Decoder, apply_rope, sparse_causal_attention
 
 
 def mask_logits(logits, value=float("-inf")):
-    """Set the five unused row logits to ``value``, in place.
+    """Set the five unused row logits to ``value`` (clones when ``requires_grad``).
 
     The loss path passes a finite floor: the one-hot loss multiplies those logits
     by zero, and minus infinity times zero is NaN.
     """
+    if logits.requires_grad and logits._is_view():
+        logits = logits.clone()
     logits[..., fmt.MASKED_FROM:] = value
     return logits
 
@@ -59,13 +61,22 @@ def load_chat_model(path, device="cpu"):
 
 
 class KVCache:
-    """One K/V buffer per layer, filled from position 0 up. Batch size is 1."""
+    """One K/V (or compressed MLA latent) buffer per executed layer, filled from position 0 up. Batch size is 1."""
 
-    def __init__(self, cfg, device=None, dtype=torch.float32):
-        head_dim = cfg.hidden // cfg.n_heads
-        shape = (1, cfg.n_kv_heads, cfg.ctx, head_dim)
-        self.k = [torch.zeros(shape, device=device, dtype=dtype) for _ in range(cfg.n_layers)]
-        self.v = [torch.zeros(shape, device=device, dtype=dtype) for _ in range(cfg.n_layers)]
+    def __init__(self, cfg, device=None, dtype=torch.float32, n_loops: int | None = None):
+        n_exec = cfg.effective_layers_for(n_loops)
+        self.mla_dim = cfg.mla_dim
+        if cfg.mla_dim > 0:
+            self.c_kv = [torch.zeros((1, cfg.ctx, cfg.mla_dim), device=device, dtype=dtype)
+                         for _ in range(n_exec)]
+            self.k = None
+            self.v = None
+        else:
+            head_dim = cfg.hidden // cfg.n_heads
+            shape = (1, cfg.n_kv_heads, cfg.ctx, head_dim)
+            self.k = [torch.zeros(shape, device=device, dtype=dtype) for _ in range(n_exec)]
+            self.v = [torch.zeros(shape, device=device, dtype=dtype) for _ in range(n_exec)]
+            self.c_kv = None
         self.n = 0
 
     def reset(self):
@@ -73,7 +84,7 @@ class KVCache:
 
 
 @torch.no_grad()
-def forward_cached(model, ids, cache):
+def forward_cached(model, ids, cache, n_loops: int | None = None):
     """Logits for ``ids`` appended to ``cache``, equivalent to ``model(prefix)``.
 
     Mirrors ``Decoder.forward`` and ``Block.forward`` but reads past keys from the
@@ -86,22 +97,46 @@ def forward_cached(model, ids, cache):
         raise ValueError(f"{pos + t} tokens exceed ctx {cfg.ctx}")
     cos, sin = model.cos[pos:pos + t], model.sin[pos:pos + t]
     x = model.embed(ids)
-    for i, blk in enumerate(model.blocks):
+    e = None
+    last_core_loop = -1
+    for exec_idx, stage, loop_idx, blk in model.iter_blocks(n_loops):
+        if stage == "core" and loop_idx != last_core_loop:
+            if loop_idx == 0:
+                e = x
+            else:
+                if cfg.loop_inject:
+                    x = x + e
+                if cfg.loop_norm:
+                    x = model.loop_norm(x)
+            last_core_loop = loop_idx
         a = blk.attn
-        q, k, v = a.qkv(blk.n1(x)).split([a.q_dim, a.kv_dim, a.kv_dim], -1)
-        q = apply_rope(q.view(1, t, a.n_heads, a.head_dim).transpose(1, 2), cos, sin)
-        k = apply_rope(k.view(1, t, a.n_kv, a.head_dim).transpose(1, 2), cos, sin)
-        v = v.view(1, t, a.n_kv, a.head_dim).transpose(1, 2)
-        cache.k[i][:, :, pos:pos + t] = k
-        cache.v[i][:, :, pos:pos + t] = v
-        kk, vv = cache.k[i][:, :, :pos + t], cache.v[i][:, :, :pos + t]
+        h1 = blk.n1(x)
+        if cfg.mla_dim > 0:
+            q = apply_rope(a.q_proj(h1).view(1, t, a.n_heads, a.head_dim).transpose(1, 2), cos, sin)
+            cache.c_kv[exec_idx][:, pos:pos + t] = a.kv_down(h1)
+            c_all = cache.c_kv[exec_idx][:, :pos + t]
+            kk, vv = a.kv_up(c_all).split([a.kv_dim, a.kv_dim], -1)
+            kk = apply_rope(kk.view(1, pos + t, a.n_kv, a.head_dim).transpose(1, 2),
+                            model.cos[:pos + t], model.sin[:pos + t])
+            vv = vv.view(1, pos + t, a.n_kv, a.head_dim).transpose(1, 2)
+        else:
+            q, k, v = a.qkv(h1).split([a.q_dim, a.kv_dim, a.kv_dim], -1)
+            q = apply_rope(q.view(1, t, a.n_heads, a.head_dim).transpose(1, 2), cos, sin)
+            k = apply_rope(k.view(1, t, a.n_kv, a.head_dim).transpose(1, 2), cos, sin)
+            v = v.view(1, t, a.n_kv, a.head_dim).transpose(1, 2)
+            cache.k[exec_idx][:, :, pos:pos + t] = k
+            cache.v[exec_idx][:, :, pos:pos + t] = v
+            kk, vv = cache.k[exec_idx][:, :, :pos + t], cache.v[exec_idx][:, :, :pos + t]
         if a.n_kv != a.n_heads:
             rep = a.n_heads // a.n_kv
             kk = kk[:, :, None].expand(1, a.n_kv, rep, pos + t, -1).reshape(
                 1, a.n_heads, pos + t, a.head_dim)
             vv = vv[:, :, None].expand(1, a.n_kv, rep, pos + t, -1).reshape(
                 1, a.n_heads, pos + t, a.head_dim)
-        if t > 1 and pos:
+        if cfg.sparse_topk_blocks > 0:
+            y = sparse_causal_attention(q, kk, vv, cfg.sparse_block_size,
+                                        cfg.sparse_topk_blocks, pos=pos)
+        elif t > 1 and pos:
             allowed = torch.ones(t, pos + t, dtype=torch.bool, device=ids.device).tril(diagonal=pos)
             y = F.scaled_dot_product_attention(q, kk, vv, attn_mask=allowed)
         else:

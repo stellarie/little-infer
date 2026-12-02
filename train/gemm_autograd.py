@@ -146,32 +146,43 @@ class GemmLinear(torch.autograd.Function):
         _check(x, weight)
         lg = _kernel()
         n, k = weight.shape
-        x2 = x.detach().contiguous().reshape(-1, k).numpy()
+        x_contig = x.detach().contiguous()
+        x2 = x_contig.reshape(-1, k).numpy()
         packed = _weight_pack(weight, False)
         t0 = time.perf_counter()
         y = lg.f32_gemm(x2, packed, n, _THREADS)
         _TIMERS["gemm_s"] += time.perf_counter() - t0
-        ctx.save_for_backward(x, weight)
+        ctx.save_for_backward(x_contig, weight)
         ctx.x_shape = tuple(x.shape)
         return torch.from_numpy(y.reshape(ctx.x_shape[:-1] + (n,)))
 
     @staticmethod
     def backward(ctx, dy):
+        need_x, need_w = ctx.needs_input_grad
+        if not need_x and not need_w:
+            return None, None
         x, weight = ctx.saved_tensors
         lg = _kernel()
         n, k = weight.shape
-        x2 = x.detach().contiguous().reshape(-1, k).numpy()
         dy2 = dy.detach().contiguous().reshape(-1, n).numpy()
-        packed_wt = _weight_pack(weight, True)
-        t0 = time.perf_counter()
-        packed_xt = lg.f32_pack_t(x2, _THREADS)
-        dyt = lg.f32_transpose(dy2, _THREADS)
-        _TIMERS["pack_s"] += time.perf_counter() - t0
-        t0 = time.perf_counter()
-        dx = lg.f32_gemm(dy2, packed_wt, k, _THREADS)
-        dw = lg.f32_gemm(dyt, packed_xt, k, _THREADS)
-        _TIMERS["gemm_s"] += time.perf_counter() - t0
-        return torch.from_numpy(dx).reshape(ctx.x_shape), torch.from_numpy(dw)
+        dx = dw = None
+        if need_x:
+            packed_wt = _weight_pack(weight, True)
+            t0 = time.perf_counter()
+            dx_np = lg.f32_gemm(dy2, packed_wt, k, _THREADS)
+            _TIMERS["gemm_s"] += time.perf_counter() - t0
+            dx = torch.from_numpy(dx_np).reshape(ctx.x_shape)
+        if need_w:
+            x2 = x.detach().reshape(-1, k).numpy()
+            t0 = time.perf_counter()
+            packed_xt = lg.f32_pack_t(x2, _THREADS)
+            dyt = lg.f32_transpose(dy2, _THREADS)
+            _TIMERS["pack_s"] += time.perf_counter() - t0
+            t0 = time.perf_counter()
+            dw_np = lg.f32_gemm(dyt, packed_xt, k, _THREADS)
+            _TIMERS["gemm_s"] += time.perf_counter() - t0
+            dw = torch.from_numpy(dw_np)
+        return dx, dw
 
 
 def _check_moe(x, gate_w, idx, wg, wu, wd) -> None:
@@ -206,12 +217,14 @@ class GemmMoE(torch.autograd.Function):
         f = wg.shape[1]
         packed = {"fmt": lg.FMT_F32, "g": _weight_pack(wg, False),
                   "u": _weight_pack(wu, False), "d": _weight_pack(wd, False)}
-        x2 = x.detach().contiguous().numpy()
-        gw = gate_w.detach().contiguous().numpy()
+        x_contig = x.detach().contiguous()
+        gw_contig = gate_w.detach().contiguous()
+        x2 = x_contig.numpy()
+        gw = gw_contig.numpy()
         t0 = time.perf_counter()
         y, saved = lg.moe_grouped_save(packed, x2, idx.numpy(), gw, f, _THREADS)
         _TIMERS["gemm_s"] += time.perf_counter() - t0
-        ctx.save_for_backward(x, gate_w, idx, wg, wu, wd)
+        ctx.save_for_backward(x_contig, gw_contig, idx, wg, wu, wd)
         ctx.saved = saved
         return torch.from_numpy(y)
 
@@ -223,8 +236,8 @@ class GemmMoE(torch.autograd.Function):
                     "ut": _weight_pack(wu, True), "dt": _weight_pack(wd, True)}
         t0 = time.perf_counter()
         dx, dwg, dwu, dwd, dgw = lg.moe_grouped_bwd(
-            packed_t, x.detach().contiguous().numpy(), idx.numpy(),
-            gate_w.detach().contiguous().numpy(), ctx.saved,
+            packed_t, x.detach().numpy(), idx.numpy(),
+            gate_w.detach().numpy(), ctx.saved,
             dy.detach().contiguous().numpy(), wg.shape[1], _THREADS)
         _TIMERS["gemm_s"] += time.perf_counter() - t0
         ctx.saved = None

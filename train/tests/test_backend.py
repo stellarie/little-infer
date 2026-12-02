@@ -452,3 +452,15 @@ def test_corpus_guard_treats_a_legacy_run_without_model_pt_as_legacy(tiny, runs_
     import chat
     save_checkpoint(tiny, runs_tree / "SFT_R1E" / "best.pt")
     assert chat.load_checkpoint(runs_tree / "SFT_R1E" / "best.pt")[0].cfg == tiny.cfg
+
+
+def test_silu_handles_large_negative_float32_without_overflow():
+    x = np.array([-1000.0, -100.0, -89.5, -1.0, 0.0, 1.0, 100.0], dtype=np.float32)
+    with np.errstate(over="raise"):
+        got = backend._silu(x)
+    assert np.isfinite(got).all()
+    assert np.allclose(got[:3], 0.0, atol=1e-30)
+    assert np.isclose(got[3], -1.0 / (1.0 + np.exp(1.0)), atol=1e-6)
+    assert got[4] == 0.0
+    assert np.isclose(got[5], 1.0 / (1.0 + np.exp(-1.0)), atol=1e-6)
+    assert np.isclose(got[6], 100.0, atol=1e-5)

@@ -59,8 +59,35 @@ class Config:
     moe_ffn: int = 0
     moe_aux: float = 0.01
     moe_shared_ffn: int = 0
+    n_loops: int = 1
+    n_prelude: int = 0
+    n_coda: int = 0
+    loop_inject: bool = False
+    loop_norm: bool = False
+    loop_bptt: int = 0
+    mla_dim: int = 0
+    sparse_topk_blocks: int = 0
+    sparse_block_size: int = 32
 
     def __post_init__(self):
+        if self.n_loops < 1:
+            raise ValueError(f"n_loops must be >= 1, got {self.n_loops}")
+        if self.n_prelude < 0:
+            raise ValueError(f"n_prelude must be >= 0, got {self.n_prelude}")
+        if self.n_coda < 0:
+            raise ValueError(f"n_coda must be >= 0, got {self.n_coda}")
+        if self.loop_bptt < 0:
+            raise ValueError(f"loop_bptt must be >= 0, got {self.loop_bptt}")
+        if self.mla_dim < 0:
+            raise ValueError(f"mla_dim must be >= 0, got {self.mla_dim}")
+        if self.sparse_topk_blocks < 0:
+            raise ValueError(f"sparse_topk_blocks must be >= 0, got {self.sparse_topk_blocks}")
+        if self.sparse_block_size < 1:
+            raise ValueError(f"sparse_block_size must be >= 1, got {self.sparse_block_size}")
+        if self.n_loops > 1 and self.n_prelude + self.n_coda >= self.n_layers:
+            raise ValueError(
+                f"n_prelude ({self.n_prelude}) + n_coda ({self.n_coda}) must be < n_layers ({self.n_layers}) when n_loops > 1"
+            )
         if self.moe_experts <= 0:
             if self.moe_shared_ffn > 0:
                 raise ValueError("moe_shared_ffn > 0 needs moe_experts > 0")
@@ -71,6 +98,16 @@ class Config:
             raise ValueError(f"moe_topk {self.moe_topk} must be in 1..{self.moe_experts}")
         if self.moe_ffn <= 0:
             raise ValueError("moe_experts > 0 needs moe_ffn > 0")
+
+    def effective_layers_for(self, n_loops: int | None = None) -> int:
+        loops = self.n_loops if n_loops is None else n_loops
+        if loops < 1:
+            raise ValueError(f"n_loops must be >= 1, got {loops}")
+        return self.n_prelude + (self.n_layers - self.n_prelude - self.n_coda) * loops + self.n_coda
+
+    @property
+    def effective_layers(self) -> int:
+        return self.effective_layers_for(self.n_loops)
 
     def dict(self):
         return asdict(self)
@@ -121,6 +158,50 @@ def apply_rope(x, cos, sin):
     return x * cos + rotate_half(x) * sin
 
 
+def sparse_causal_attention(q, k, v, block_size: int, topk_blocks: int, pos: int = 0):
+    """DeepSelect-style block-sparse causal attention.
+
+    Pools keys into contiguous blocks of ``block_size`` tokens. Each query at
+    absolute position ``q_pos`` (in block ``qb = q_pos // block_size``) attends
+    causally to its current local block ``qb`` plus the top ``topk_blocks``
+    strictly prior blocks ``kb < qb`` scored against pooled block keys.
+    """
+    b, h, t_q, d = q.shape
+    s = k.shape[-2]
+    n_blocks = (s + block_size - 1) // block_size
+    pad = n_blocks * block_size - s
+    k_pad = F.pad(k, (0, 0, 0, pad)) if pad > 0 else k
+    k_blocks = k_pad.view(b, h, n_blocks, block_size, d)
+    counts = torch.full((n_blocks,), block_size, device=q.device, dtype=q.dtype)
+    if pad > 0:
+        counts[-1] = block_size - pad
+    k_pool = k_blocks.sum(dim=-2) / counts.view(1, 1, n_blocks, 1)
+
+    q_pos = torch.arange(pos, pos + t_q, device=q.device)
+    q_blk = q_pos // block_size
+    k_pos = torch.arange(s, device=q.device)
+    k_blk = k_pos // block_size
+    blk_idx = torch.arange(n_blocks, device=q.device)
+
+    prior_mask = blk_idx[None, :] < q_blk[:, None]  # (t_q, n_blocks)
+    blk_scores = (q @ k_pool.transpose(-2, -1)) * (d ** -0.5)
+    prior_scores = blk_scores.masked_fill(~prior_mask, float("-inf"))
+    k_eff = min(topk_blocks, n_blocks)
+    top_idx = prior_scores.topk(k_eff, dim=-1).indices
+
+    sel_blk = torch.zeros((b, h, t_q, n_blocks), device=q.device, dtype=torch.bool)
+    sel_blk.scatter_(-1, top_idx, True)
+    sel_blk = (sel_blk & prior_mask) | (blk_idx[None, :] == q_blk[:, None])
+
+    sel_tok = sel_blk.index_select(-1, k_blk)
+    causal = k_pos[None, :] <= q_pos[:, None]
+    allowed = sel_tok & causal
+
+    att = (q @ k.transpose(-2, -1)) * (d ** -0.5)
+    att = att.masked_fill(~allowed, float("-inf"))
+    return F.softmax(att, dim=-1) @ v
+
+
 class Attention(nn.Module):
     def __init__(self, cfg):
         super().__init__()
@@ -129,13 +210,26 @@ class Attention(nn.Module):
         self.head_dim = cfg.hidden // cfg.n_heads
         self.q_dim = self.n_heads * self.head_dim
         self.kv_dim = self.n_kv * self.head_dim
-        self.qkv = QuantLinear(cfg.hidden, self.q_dim + 2 * self.kv_dim,
-                               cfg.ternary)
+        self.mla_dim = cfg.mla_dim
+        self.sparse_topk_blocks = cfg.sparse_topk_blocks
+        self.sparse_block_size = cfg.sparse_block_size
+        if self.mla_dim > 0:
+            self.q_proj = QuantLinear(cfg.hidden, self.q_dim, cfg.ternary)
+            self.kv_down = QuantLinear(cfg.hidden, self.mla_dim, cfg.ternary)
+            self.kv_up = QuantLinear(self.mla_dim, 2 * self.kv_dim, cfg.ternary)
+        else:
+            self.qkv = QuantLinear(cfg.hidden, self.q_dim + 2 * self.kv_dim,
+                                   cfg.ternary)
         self.out = QuantLinear(self.q_dim, cfg.hidden, cfg.ternary)
 
     def forward(self, x, cos, sin):
         b, t, _ = x.shape
-        q, k, v = self.qkv(x).split([self.q_dim, self.kv_dim, self.kv_dim], -1)
+        if self.mla_dim > 0:
+            q = self.q_proj(x)
+            c_kv = self.kv_down(x)
+            k, v = self.kv_up(c_kv).split([self.kv_dim, self.kv_dim], -1)
+        else:
+            q, k, v = self.qkv(x).split([self.q_dim, self.kv_dim, self.kv_dim], -1)
         q = q.view(b, t, self.n_heads, self.head_dim).transpose(1, 2)
         k = k.view(b, t, self.n_kv, self.head_dim).transpose(1, 2)
         v = v.view(b, t, self.n_kv, self.head_dim).transpose(1, 2)
@@ -147,8 +241,20 @@ class Attention(nn.Module):
                 b, self.n_heads, t, self.head_dim)
             v = v[:, :, None].expand(b, self.n_kv, rep, t, -1).reshape(
                 b, self.n_heads, t, self.head_dim)
-        # The fused path needs about 25% less GPU memory than a manual softmax.
-        y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        if self.sparse_topk_blocks > 0:
+            y = sparse_causal_attention(q, k, v, self.sparse_block_size,
+                                        self.sparse_topk_blocks)
+        elif q.dtype == torch.float64:
+            # torch 2.4.1+cpu SDPA with is_causal=True produces NaNs in float64.
+            att = (q @ k.transpose(-2, -1)) * (self.head_dim ** -0.5)
+            mask = torch.triu(
+                torch.ones(t, t, device=q.device, dtype=torch.bool), diagonal=1
+            )
+            att = att.masked_fill(mask, float("-inf"))
+            y = F.softmax(att, dim=-1) @ v
+        else:
+            # The fused path needs about 25% less GPU memory than a manual softmax.
+            y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
         return self.out(y.transpose(1, 2).reshape(b, t, -1))
 
 
@@ -195,7 +301,7 @@ class MoE(nn.Module):
         frac = counts.to(probs.dtype) / top_i.numel()
         self.aux = self.experts * (frac * probs.mean(0)).sum()
         self.counts = counts.detach()
-        return top_p / top_p.sum(-1, keepdim=True), top_i
+        return top_p / top_p.sum(-1, keepdim=True).clamp(min=1e-9), top_i
 
     def forward(self, x):
         if MATMUL == "vk":
@@ -244,6 +350,7 @@ class Decoder(nn.Module):
         c = self.cfg
         self.embed = nn.Embedding(c.vocab_size, c.hidden)
         self.blocks = nn.ModuleList(Block(c) for _ in range(c.n_layers))
+        self.loop_norm = RMSNorm(c.hidden, c.eps) if c.loop_norm else None
         self.norm = RMSNorm(c.hidden, c.eps)
         self.aux_loss = torch.zeros(())
         self.moe_counts = []
@@ -255,10 +362,15 @@ class Decoder(nn.Module):
     def _init_weights(self):
         # Same draw order for F and T, so one seed gives identical init.
         std = 0.02
-        resid_std = std / math.sqrt(2 * self.cfg.n_layers)
+        resid_std = std / math.sqrt(2 * self.cfg.effective_layers)
         nn.init.normal_(self.embed.weight, std=std)
         for blk in self.blocks:
-            nn.init.normal_(blk.attn.qkv.weight, std=std)
+            if blk.attn.mla_dim > 0:
+                nn.init.normal_(blk.attn.q_proj.weight, std=std)
+                nn.init.normal_(blk.attn.kv_down.weight, std=std)
+                nn.init.normal_(blk.attn.kv_up.weight, std=std)
+            else:
+                nn.init.normal_(blk.attn.qkv.weight, std=std)
             nn.init.normal_(blk.attn.out.weight, std=resid_std)
             if isinstance(blk.mlp, MoE):
                 nn.init.normal_(blk.mlp.router, std=std)
@@ -273,21 +385,78 @@ class Decoder(nn.Module):
                 nn.init.normal_(blk.shared.gate_up.weight, std=std)
                 nn.init.normal_(blk.shared.down.weight, std=resid_std)
 
-    def forward(self, tokens):
+    def iter_blocks(self, n_loops: int | None = None):
+        """Yield ``(exec_idx, stage, loop_idx, blk)`` in execution order."""
+        loops = self.cfg.n_loops if n_loops is None else n_loops
+        if loops < 1:
+            raise ValueError(f"n_loops must be >= 1, got {loops}")
+        p = self.cfg.n_prelude
+        core_end = len(self.blocks) - self.cfg.n_coda
+        exec_idx = 0
+        for blk in self.blocks[:p]:
+            yield exec_idx, "prelude", 0, blk
+            exec_idx += 1
+        for r in range(loops):
+            for blk in self.blocks[p:core_end]:
+                yield exec_idx, "core", r, blk
+                exec_idx += 1
+        for blk in self.blocks[core_end:]:
+            yield exec_idx, "coda", 0, blk
+            exec_idx += 1
+
+    def forward(self, tokens, n_loops: int | None = None):
         """Return logits of shape (B, T, vocab). The head ties to the embedding.
 
-        An MoE model also sets ``aux_loss`` (mean over layers of the balance
-        term, a scalar tensor) and ``moe_counts`` (one [E] count per layer).
+        An MoE model also sets ``aux_loss`` (mean over executed layers of the
+        balance term, a scalar tensor) and ``moe_counts`` (one [E] count per
+        executed layer).
         """
+        loops = self.cfg.n_loops if n_loops is None else n_loops
+        if loops < 1:
+            raise ValueError(f"n_loops must be >= 1, got {loops}")
+        p = self.cfg.n_prelude
+        core_end = len(self.blocks) - self.cfg.n_coda
         t = tokens.shape[1]
         cos, sin = self.cos[:t], self.sin[:t]
         x = self.embed(tokens)
-        for blk in self.blocks:
-            x = blk(x, cos, sin)
-        moes = [blk.mlp for blk in self.blocks if isinstance(blk.mlp, MoE)]
-        if moes:
-            self.aux_loss = torch.stack([m.aux for m in moes]).mean()
-            self.moe_counts = [m.counts for m in moes]
+        auxes, counts = [], []
+
+        def run_block(blk, h):
+            h = blk(h, cos, sin)
+            if isinstance(blk.mlp, MoE):
+                auxes.append(blk.mlp.aux)
+                counts.append(blk.mlp.counts)
+            return h
+
+        for blk in self.blocks[:p]:
+            x = run_block(blk, x)
+        e = x
+        bptt_start = max(0, loops - self.cfg.loop_bptt) if self.cfg.loop_bptt > 0 else 0
+        for r in range(loops):
+            if self.cfg.loop_bptt > 0 and r == bptt_start and r > 0:
+                x = x.detach()
+            if r < bptt_start:
+                with torch.no_grad():
+                    if r > 0:
+                        if self.cfg.loop_inject:
+                            x = x + e
+                        if self.cfg.loop_norm:
+                            x = self.loop_norm(x)
+                    for blk in self.blocks[p:core_end]:
+                        x = run_block(blk, x)
+            else:
+                if r > 0:
+                    if self.cfg.loop_inject:
+                        x = x + e
+                    if self.cfg.loop_norm:
+                        x = self.loop_norm(x)
+                for blk in self.blocks[p:core_end]:
+                    x = run_block(blk, x)
+        for blk in self.blocks[core_end:]:
+            x = run_block(blk, x)
+        if auxes:
+            self.aux_loss = torch.stack(auxes).mean()
+            self.moe_counts = counts
         x = self.norm(x)
         if MATMUL == "gemm":
             return GemmLinear.apply(x, self.embed.weight)
@@ -305,7 +474,12 @@ class Decoder(nn.Module):
     def quant_linears(self):
         """Yield (name, module) for every matrix that run T quantizes."""
         for i, blk in enumerate(self.blocks):
-            yield f"blocks.{i}.attn.qkv", blk.attn.qkv
+            if blk.attn.mla_dim > 0:
+                yield f"blocks.{i}.attn.q_proj", blk.attn.q_proj
+                yield f"blocks.{i}.attn.kv_down", blk.attn.kv_down
+                yield f"blocks.{i}.attn.kv_up", blk.attn.kv_up
+            else:
+                yield f"blocks.{i}.attn.qkv", blk.attn.qkv
             yield f"blocks.{i}.attn.out", blk.attn.out
             yield f"blocks.{i}.mlp.gate_up", blk.mlp.gate_up
             yield f"blocks.{i}.mlp.down", blk.mlp.down

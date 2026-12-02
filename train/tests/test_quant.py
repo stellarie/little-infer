@@ -105,6 +105,13 @@ def test_round_to_f16_matches_numpy_half_including_ties():
     np.testing.assert_array_equal(got, want)
 
 
+def test_round_to_f16_clamps_overflow_to_max_f16():
+    extreme = torch.tensor([65504.0, 65520.0, 1e6, 1e20, float("inf")], dtype=torch.float32)
+    got = round_to_f16(extreme)
+    assert torch.isfinite(got).all()
+    torch.testing.assert_close(got, torch.full_like(extreme, 65504.0))
+
+
 def test_gpu_quantizer_matches_cpu_quantizer():
     # A float32 -> float16 conversion that truncates would shift about half the
     # scales. Skipped when no GPU is visible.

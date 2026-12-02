@@ -95,6 +95,8 @@ def test_given_dense_config_when_mapped_then_dims_carry_every_field():
     (dict(ternary=True), "ternary"),
     (dict(moe_experts=4, moe_topk=2, moe_ffn=64), "MoE"),
     (dict(n_kv_heads=2), "KV head"),
+    (dict(mla_dim=16), "MLA"),
+    (dict(sparse_topk_blocks=2), "sparse"),
 ])
 def test_given_unsupported_config_when_checked_then_value_error_names_it(over, word):
     cfg = M.Config(**{**TINY, **over})
@@ -156,6 +158,171 @@ def test_sc11_c5_2_loss_and_grads_match_torch(device):
     assert abs(dev_loss - float(loss.detach())) / float(loss.detach()) < LOSS_BOUND
     worst = {n: _rel_rms(grads[n], p.grad.numpy()) for n, p in ref.named_parameters()}
     assert max(worst.values()) < GRAD_BOUND, worst
+
+
+def test_looped_loss_and_grads_match_torch(device):
+    over = dict(n_layers=4, n_prelude=1, n_coda=1, n_loops=3, loop_inject=True)
+    model = _model(**over)
+    b = _batches(1)[0]
+    trainer = vk_step.VkStepTrainer(model, WD, BATCH, SEQ)
+    try:
+        dev_loss = trainer.step.loss(b.numpy())
+        grads = {n: trainer.step.grads[n].read(np.float32, int(np.prod(s))).reshape(s)
+                 for n, s in trainer.step.shapes.items()}
+    finally:
+        trainer.close()
+    ref = _model(**over).double()
+    loss = _torch_loss(ref, b)
+    loss.backward()
+    assert abs(dev_loss - float(loss.detach())) / float(loss.detach()) < LOSS_BOUND
+    worst = {n: _rel_rms(grads[n], p.grad.numpy()) for n, p in ref.named_parameters()}
+    assert max(worst.values()) < GRAD_BOUND, worst
+
+
+@pytest.mark.parametrize("loop_inject", [True, False])
+def test_looped_truncated_bptt_matches_torch(device, loop_inject):
+    over = dict(n_layers=4, n_prelude=1, n_coda=1, n_loops=4, loop_bptt=2, loop_inject=loop_inject)
+    model = _model(**over)
+    b = _batches(1)[0]
+    trainer = vk_step.VkStepTrainer(model, WD, BATCH, SEQ)
+    try:
+        dev_loss = trainer.step.loss(b.numpy())
+        grads = {n: trainer.step.grads[n].read(np.float32, int(np.prod(s))).reshape(s)
+                 for n, s in trainer.step.shapes.items()}
+    finally:
+        trainer.close()
+    ref = _model(**over).double()
+    loss = _torch_loss(ref, b)
+    loss.backward()
+    assert abs(dev_loss - float(loss.detach())) / float(loss.detach()) < LOSS_BOUND
+    worst = {
+        n: _rel_rms(grads[n], p.grad.numpy() if p.grad is not None else np.zeros_like(grads[n]))
+        for n, p in ref.named_parameters()
+    }
+    assert max(worst.values()) < GRAD_BOUND, worst
+
+
+@pytest.mark.parametrize("loop_inject", [False, True])
+@pytest.mark.parametrize("loop_bptt", [0, 2])
+def test_loop_norm_loss_and_grads_match_torch(device, loop_inject, loop_bptt):
+    over = dict(n_layers=4, n_prelude=1, n_coda=1, n_loops=4,
+                loop_inject=loop_inject, loop_norm=True, loop_bptt=loop_bptt)
+    model = _model(**over)
+    b = _batches(1)[0]
+    trainer = vk_step.VkStepTrainer(model, WD, BATCH, SEQ)
+    try:
+        dev_loss = trainer.step.loss(b.numpy())
+        grads = {n: trainer.step.grads[n].read(np.float32, int(np.prod(s))).reshape(s)
+                 for n, s in trainer.step.shapes.items()}
+    finally:
+        trainer.close()
+    ref = _model(**over).double()
+    loss = _torch_loss(ref, b)
+    loss.backward()
+    assert abs(dev_loss - float(loss.detach())) / float(loss.detach()) < LOSS_BOUND
+    worst = {
+        n: _rel_rms(grads[n], p.grad.numpy() if p.grad is not None else np.zeros_like(grads[n]))
+        for n, p in ref.named_parameters()
+    }
+    assert max(worst.values()) < GRAD_BOUND, worst
+
+
+def test_looped_fp16_step_matches_torch(device):
+    """VkStepTrainer(..., fp16=True) runs forward+backward+AdamW on a looped model within FP16 tolerance."""
+    over = dict(n_layers=4, n_prelude=1, n_coda=1, n_loops=3, loop_inject=True)
+    model = _model(**over)
+    b = _batches(1)[0]
+    trainer = vk_step.VkStepTrainer(model, WD, BATCH, SEQ, fp16=True)
+    try:
+        dev_loss, dev_gnorm = trainer.train_step(b.numpy(), LRS[0], CLIP)
+        grads = {n: trainer.step.grads[n].read(np.float32, int(np.prod(s))).reshape(s)
+                 for n, s in trainer.step.shapes.items()}
+        dev_params = trainer.step.get_params()
+    finally:
+        trainer.close()
+    ref = _model(**over).double()
+    opt = ManualAdamW(ref.param_groups(WD), LRS[0], betas=(0.9, 0.95))
+    opt.zero_grad()
+    loss = _torch_loss(ref, b)
+    loss.backward()
+    torch.nn.utils.clip_grad_norm_(list(ref.parameters()), CLIP)
+    opt.step()
+    assert np.isfinite(dev_loss) and np.isfinite(dev_gnorm)
+    assert abs(dev_loss - float(loss.detach())) / float(loss.detach()) < 5e-3
+    assert all(np.all(np.isfinite(g)) for g in grads.values())
+    assert all(np.all(np.isfinite(p)) for p in dev_params.values())
+
+
+def test_masked_sft_loss_and_grads_match_torch(device):
+    """Masked SFT loss + valid_vocab logit masking on a looped model with vocab_size % 16 == 8."""
+    import sft as SFT
+    vocab, valid_v = 264, 259  # 264 % 16 == 8 (same alignment as CHAT_VOCAB=8200, MASKED_FROM=8195)
+    over = dict(vocab_size=vocab, n_layers=4, n_prelude=1, n_coda=1, n_loops=2, loop_inject=True)
+    model = _model(**over)
+    g = torch.Generator().manual_seed(11)
+    x = torch.randint(0, valid_v, (BATCH, SEQ - 1), generator=g)
+    y = torch.randint(0, valid_v, (BATCH, SEQ - 1), generator=g)
+    m = (torch.rand((BATCH, SEQ - 1), generator=g) > 0.4).long()
+    m[0, :] = 0  # exercise an all-masked sequence too
+    trainer = vk_step.VkStepTrainer(model, WD, BATCH, SEQ - 1, micro=2, valid_vocab=valid_v, masked=True)
+    try:
+        dev_loss, dev_gnorm = trainer.train_step_masked(x.numpy(), y.numpy(), m.numpy(), LRS[0], CLIP)
+        dev_params = trainer.step.get_params()
+    finally:
+        trainer.close()
+    ref = _model(**over).double()
+    opt = ManualAdamW(ref.param_groups(WD), LRS[0], betas=(0.9, 0.95))
+    opt.zero_grad()
+    logits = ref(x)
+    logits[..., valid_v:] = -1e9
+    nll, count = SFT.masked_nll(logits, y, m)
+    loss = nll / count.clamp(min=1.0)
+    loss.backward()
+    ref_gnorm = float(torch.nn.utils.clip_grad_norm_(list(ref.parameters()), CLIP))
+    opt.step()
+    assert abs(dev_loss - float(loss.detach())) / float(loss.detach()) < LOSS_BOUND
+    assert abs(dev_gnorm - ref_gnorm) / ref_gnorm < GRAD_BOUND
+    worst = {n: _rel_rms(dev_params[n], p.detach().numpy()) for n, p in ref.named_parameters()}
+    assert max(worst.values()) < PARAM_BOUND, worst
+
+
+def test_eval_nll_matches_torch_unmasked_and_masked_non_multiple_micro(device):
+    """GPU-side eval_nll matches float64 torch masked_nll for unmasked and masked+valid_vocab,
+    including batch sizes that are not multiples of micro, without modifying gradients."""
+    import sft as SFT
+    vocab, valid_v = 264, 259
+    over = dict(vocab_size=vocab, n_layers=4, n_prelude=1, n_coda=1, n_loops=2, loop_inject=True)
+    model = _model(**over)
+    n_seq = 5  # non-multiple of micro=2
+    g = torch.Generator().manual_seed(29)
+    x = torch.randint(0, valid_v, (n_seq, SEQ - 1), generator=g)
+    y = torch.randint(0, valid_v, (n_seq, SEQ - 1), generator=g)
+    m = (torch.rand((n_seq, SEQ - 1), generator=g) > 0.4).long()
+    m[0, :] = 0  # all-masked sequence
+    trainer = vk_step.VkStepTrainer(model, WD, BATCH, SEQ - 1, micro=2, valid_vocab=valid_v, masked=True)
+    try:
+        # Capture initial grads buffer (zeroed or arbitrary) and verify eval_nll does not touch it.
+        grads_before = {n: trainer.step.grads[n].read(np.float32, int(np.prod(s))).copy()
+                        for n, s in trainer.step.shapes.items()}
+        dev_unmasked_nll, dev_unmasked_cnt = trainer.eval_nll(x.numpy(), y.numpy())
+        dev_masked_nll, dev_masked_cnt = trainer.eval_nll(x.numpy(), y.numpy(), m.numpy())
+        grads_after = {n: trainer.step.grads[n].read(np.float32, int(np.prod(s)))
+                       for n, s in trainer.step.shapes.items()}
+        assert all(np.array_equal(grads_before[n], grads_after[n]) for n in grads_before)
+    finally:
+        trainer.close()
+
+    ref = _model(**over).double()
+    with torch.no_grad():
+        logits = ref(x)
+        logits[..., valid_v:] = -1e9
+        ref_unmasked_nll, ref_unmasked_cnt = SFT.masked_nll(logits, y, torch.ones_like(m))
+        ref_masked_nll, ref_masked_cnt = SFT.masked_nll(logits, y, m)
+
+    assert dev_unmasked_cnt == int(ref_unmasked_cnt) == n_seq * (SEQ - 1)
+    assert dev_masked_cnt == int(ref_masked_cnt)
+    assert abs(dev_unmasked_nll - float(ref_unmasked_nll)) / float(ref_unmasked_nll) < LOSS_BOUND
+    assert abs(dev_masked_nll - float(ref_masked_nll)) / float(ref_masked_nll) < LOSS_BOUND
 
 
 def test_given_five_steps_when_compared_with_torch_then_losses_and_parameters_agree(device, capsys):

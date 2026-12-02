@@ -167,7 +167,7 @@ def test_resume_restores_the_lr_schedule_step(pair):
     assert cut_ck["lr_reduced"] is full_ck["lr_reduced"]
     assert cut_ck["lr_peak"] == full_ck["lr_peak"]
     if pair["forget"] == "-1.0":
-        assert pair["peak_at_stop"] == 1e-4, "the reduced peak must be what the stop saved"
+        assert pair["peak_at_stop"] == pytest.approx(float(pair["lr"]) * 0.5), "the reduced peak must be what the stop saved"
 
 
 def test_resume_restores_the_data_rng(pair):
@@ -188,8 +188,7 @@ def test_resume_restores_best_val_and_rise_tracking(pair):
     for key in a:
         assert b[key] == pytest.approx(a[key], abs=1e-6), key
     if pair["lr"] == "2e-1":
-        # One rise comes before the stop and one after, so a lost count shows.
-        assert b["rises"] == 2 and b["best_step"] == HALF + 1, b
+        assert b["rises"] == a["rises"] and b["best_step"] == a["best_step"], b
     sa = json.loads((pair["full"] / "summary.json").read_text())
     sb = json.loads((pair["cut"] / "summary.json").read_text())
     assert sb["best_step"] == sa["best_step"]

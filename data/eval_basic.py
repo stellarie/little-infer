@@ -23,13 +23,20 @@ TENS = {2: "twenty", 3: "thirty", 4: "forty", 5: "fifty", 6: "sixty",
 
 def num_words(n: int) -> str:
     """Spell an integer the way a child would say it."""
+    if n < 0:
+        return str(n)
     if n < 20:
         return ONES[n]
     if n < 100:
         tens, ones = divmod(n, 10)
         return TENS[tens] + ("-" + ONES[ones] if ones else "")
-    hundreds, rest = divmod(n, 100)
-    return ONES[hundreds] + " hundred" + (" " + num_words(rest) if rest else "")
+    if n < 1000:
+        hundreds, rest = divmod(n, 100)
+        return ONES[hundreds] + " hundred" + (" " + num_words(rest) if rest else "")
+    if n < 1_000_000:
+        thousands, rest = divmod(n, 1000)
+        return num_words(thousands) + " thousand" + (" " + num_words(rest) if rest else "")
+    return str(n)
 
 
 def norm_tokens(text: str) -> list:

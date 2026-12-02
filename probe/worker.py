@@ -6,7 +6,6 @@ import argparse
 import json
 import os
 import re
-import resource
 import sys
 import threading
 import time
@@ -126,8 +125,12 @@ class Meter:
 
 
 def peak_ram_mb():
+    if sys.platform == "win32":
+        info = psutil.Process().memory_info()
+        return round(getattr(info, "peak_wset", info.rss) / 2**20, 1)
+    import resource
     # ru_maxrss is in KiB on Linux.
-    return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e3, 1)
+    return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
 
 
 def lcg_data(n_batches, batch, seed=0):

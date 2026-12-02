@@ -33,16 +33,30 @@ def check_config(cfg: Config) -> None:
         raise ValueError(f"{DENSE_ONLY}; MoE training needs --matmul gemm or torch")
     if cfg.n_kv_heads != 1:
         raise ValueError(f"{DENSE_ONLY} with one KV head, not n_kv_heads={cfg.n_kv_heads}")
+    if cfg.mla_dim > 0:
+        raise ValueError(f"{DENSE_ONLY} without MLA (mla_dim={cfg.mla_dim}); use --matmul gemm or torch")
+    if cfg.sparse_topk_blocks > 0:
+        raise ValueError(
+            f"{DENSE_ONLY} without sparse attention (sparse_topk_blocks={cfg.sparse_topk_blocks}); "
+            f"use --matmul gemm or torch"
+        )
 
 
-def dims_of(cfg: Config):
+def dims_of(cfg: Config, valid_vocab: int = 0, fp16: bool = False):
     """The ``little_vk.trainstep.Dims`` of a supported config."""
     check_config(cfg)
     vk_autograd._load_little_vk()
     from little_vk.trainstep import Dims
-    return Dims(vocab_size=cfg.vocab_size, hidden=cfg.hidden, n_layers=cfg.n_layers,
-                n_heads=cfg.n_heads, ffn=cfg.ffn, ctx=cfg.ctx, rope_theta=cfg.rope_theta,
-                eps=cfg.eps)
+    kw = dict(vocab_size=cfg.vocab_size, hidden=cfg.hidden, n_layers=cfg.n_layers,
+              n_heads=cfg.n_heads, ffn=cfg.ffn, ctx=cfg.ctx, rope_theta=cfg.rope_theta,
+              eps=cfg.eps, n_loops=cfg.n_loops, n_prelude=cfg.n_prelude,
+              n_coda=cfg.n_coda, loop_inject=cfg.loop_inject, loop_bptt=cfg.loop_bptt,
+              valid_vocab=valid_vocab)
+    if cfg.loop_norm:
+        kw["loop_norm"] = True
+    if fp16:
+        kw["fp16"] = fp16
+    return Dims(**kw)
 
 
 def _params_of(model) -> dict:
@@ -62,8 +76,14 @@ class VkStepTrainer:
     """
 
     def __init__(self, model, weight_decay: float, batch: int, seq: int,
-                 betas=(0.9, 0.95), eps: float = 1e-8, attn: str = "auto", micro: int | None = None):
-        dims = dims_of(model.cfg)
+                 betas=(0.9, 0.95), eps: float = 1e-8, attn: str = "auto", micro: int | None = None,
+                 valid_vocab: int = 0, masked: bool = False, fp16: bool = False):
+        kw = {}
+        if valid_vocab:
+            kw["valid_vocab"] = valid_vocab
+        if fp16:
+            kw["fp16"] = fp16
+        dims = dims_of(model.cfg, **kw)
         bad = {n: p.dtype for n, p in model.named_parameters()
                if p.dtype != torch.float32 or p.device.type != "cpu"}
         if bad:
@@ -81,7 +101,8 @@ class VkStepTrainer:
             raise RuntimeError(f"no usable Vulkan device: {exc}") from exc
         try:
             self.step = TrainStep(self.ctx, dims, micro, seq, attn=attn)
-            self.adamw = DeviceAdamW(self.step, weight_decay, betas, eps, accumulate=self.passes > 1)
+            self.adamw = DeviceAdamW(self.step, weight_decay, betas, eps,
+                                     accumulate=self.passes > 1 or masked or valid_vocab > 0)
             self.step.set_params(_params_of(model))
         except Exception:
             self.ctx.close()
@@ -98,7 +119,7 @@ class VkStepTrainer:
         tokens = np.asarray(tokens)
         if tokens.shape != (self.batch, self.seq + 1):
             raise ValueError(f"tokens must have shape {(self.batch, self.seq + 1)}, got {tokens.shape}")
-        if self.passes == 1:
+        if self.adamw.acc is None:
             loss = self.step.loss(tokens)
             return loss, self.adamw.step(lr, clip)
         total = 0.0
@@ -110,6 +131,66 @@ class VkStepTrainer:
         except BaseException:
             self.adamw.clear_accumulated()
             raise
+
+    def train_step_masked(self, tokens: np.ndarray, targets: np.ndarray, mask: np.ndarray,
+                          lr: float, clip: float):
+        """Masked cross-entropy + clip + AdamW for SFT batches of shape [batch, seq].
+
+        Positions with ``mask == 0`` are ignored (zero loss and zero gradient). Gradients
+        and loss are normalized by ``max(1, count(mask != 0))`` across the full batch.
+        """
+        tokens = np.asarray(tokens)
+        targets = np.asarray(targets)
+        mask = np.asarray(mask)
+        want = (self.batch, self.seq)
+        if tokens.shape != want or targets.shape != want or mask.shape != want:
+            raise ValueError(f"tokens/targets/mask must have shape {want}, "
+                             f"got {tokens.shape}, {targets.shape}, {mask.shape}")
+        if self.adamw.acc is None:
+            raise ValueError("train_step_masked needs VkStepTrainer(..., masked=True)")
+        tgt = np.where(mask != 0, targets, -1).astype(np.int32)
+        total_m = max(1, int((mask != 0).sum()))
+        weight = self.step.m / total_m
+        total_loss = 0.0
+        try:
+            for i in range(self.passes):
+                sl = slice(i * self.micro, (i + 1) * self.micro)
+                total_loss += self.step.loss(tokens[sl], tgt[sl], return_sum=True)
+                self.adamw.accumulate_grads(weight)
+            return total_loss / total_m, self.adamw.step(lr, clip)
+        except BaseException:
+            self.adamw.clear_accumulated()
+            raise
+
+    def eval_nll(self, tokens: np.ndarray, targets: np.ndarray,
+                 mask: np.ndarray | None = None) -> tuple[float, int]:
+        """Forward-only NLL sum and valid token count for arbitrary-size batches [N, seq].
+
+        Slices into chunks of ``self.micro`` sequences, padding the final partial chunk with
+        ``-1`` ignored targets so it contributes zero loss and zero count.
+        """
+        tok = np.asarray(tokens, dtype=np.int32)
+        tgt = np.asarray(targets, dtype=np.int32)
+        if tok.ndim != 2 or tok.shape[1] != self.seq or tgt.shape != tok.shape:
+            raise ValueError(f"tokens/targets must have shape (N, {self.seq}), "
+                             f"got {tok.shape}, {tgt.shape}")
+        if mask is not None:
+            m = np.asarray(mask)
+            if m.shape != tok.shape:
+                raise ValueError(f"mask must have shape {tok.shape}, got {m.shape}")
+            tgt = np.where(m != 0, tgt, -1).astype(np.int32)
+        total_nll, total_count = 0.0, 0
+        for i in range(0, len(tok), self.micro):
+            ctok = tok[i:i + self.micro]
+            ctgt = tgt[i:i + self.micro]
+            if len(ctok) < self.micro:
+                pad = self.micro - len(ctok)
+                ctok = np.pad(ctok, ((0, pad), (0, 0)), constant_values=0)
+                ctgt = np.pad(ctgt, ((0, pad), (0, 0)), constant_values=-1)
+            nll, cnt = self.step.eval_loss(ctok, ctgt, return_sum=True)
+            total_nll += nll
+            total_count += cnt
+        return total_nll, total_count
 
     def opt_state(self) -> dict:
         """The AdamW step count and moments as ``{"kind": "vkstep", "t", "m", "v"}`` with torch tensors."""

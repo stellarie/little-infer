@@ -36,7 +36,7 @@ import torch.nn.functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import CTX, bits_per_byte, run_dir  # noqa: E402
+from common import CTX, bits_per_byte, cpu_state, run_dir, save_atomic  # noqa: E402
 from data import (IndexLog, Sampler, chunk_count, gather, open_tokens,  # noqa: E402
                   val_subset)
 from engine import evaluate, get_device  # noqa: E402
@@ -61,16 +61,6 @@ def lr_at(step, total, peak, warmup_frac=0.01, decay_frac=0.10):
     if step >= decay_start:
         return peak * max(0.0, (total - step) / max(1, total - decay_start))
     return peak
-
-
-def save_atomic(obj, path: Path):
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    torch.save(obj, tmp)
-    os.replace(tmp, path)
-
-
-def cpu_state(model):
-    return {k: v.detach().cpu() for k, v in model.state_dict().items()}
 
 
 def build_parser():
@@ -105,7 +95,26 @@ def build_parser():
                     help="linear layers on the little_gemm f32 kernel (CPU only, default), "
                          "or on torch; run T needs torch; vkstep runs the whole step, clip and "
                          "AdamW on the Vulkan device (run F only, torch does eval and checkpoints)")
+    ap.add_argument("--vkstep-fp16", action="store_true",
+                    help="use FP16 mixed precision for --matmul vkstep")
     ap.add_argument("--tag", default="", help="suffix for the run directory")
+    ap.add_argument("--loops", type=int, default=1, help="core loop count")
+    ap.add_argument("--loops-min", type=int, default=0,
+                    help="if > 0, sample core loops uniformly in [loops_min, loops] per step")
+    ap.add_argument("--prelude", type=int, default=0, help="non-looped prelude blocks")
+    ap.add_argument("--coda", type=int, default=0, help="non-looped coda blocks")
+    ap.add_argument("--loop-inject", action="store_true",
+                    help="add prelude output before core loops r > 0")
+    ap.add_argument("--loop-norm", action="store_true",
+                    help="apply RMSNorm before core loops r > 0")
+    ap.add_argument("--loop-bptt", type=int, default=0,
+                    help="backprop through only the last k core loops (0 = full BPTT)")
+    ap.add_argument("--mla-dim", type=int, default=0,
+                    help="FlashMLA latent KV dimension (0 = standard GQA)")
+    ap.add_argument("--sparse-topk-blocks", type=int, default=0,
+                    help="DeepSelect top-k causal key blocks per query (0 = dense attention)")
+    ap.add_argument("--sparse-block-size", type=int, default=32,
+                    help="DeepSelect key block size in tokens")
     return ap
 
 
@@ -116,12 +125,19 @@ def main():
     if args.matmul in ("gemm", "vk", "vkstep") and args.device != "cpu":
         sys.exit(f"--matmul {args.matmul} needs --device cpu, not --device {args.device}; "
                  f"the kernels keep torch tensors on the host")
+    if args.loops_min < 0 or (args.loops_min > 0 and args.loops_min > args.loops):
+        sys.exit(f"--loops-min ({args.loops_min}) must be 0 or in 1..--loops ({args.loops})")
+    loop_kw = dict(n_loops=args.loops, n_prelude=args.prelude, n_coda=args.coda,
+                   loop_inject=args.loop_inject, loop_norm=args.loop_norm,
+                   loop_bptt=args.loop_bptt, mla_dim=args.mla_dim,
+                   sparse_topk_blocks=args.sparse_topk_blocks,
+                   sparse_block_size=args.sparse_block_size)
     if args.run == "M":
-        cfg = Config(moe_experts=8, moe_topk=2, moe_ffn=512, moe_aux=0.01)
+        cfg = Config(moe_experts=8, moe_topk=2, moe_ffn=512, moe_aux=0.01, **loop_kw)
     elif args.run == "MINI":
-        cfg = Config(**MINI_CONFIG)
+        cfg = Config(**MINI_CONFIG, **loop_kw)
     else:
-        cfg = Config(ternary=args.run == "T")
+        cfg = Config(ternary=args.run == "T", **loop_kw)
     if vkstep:
         try:
             check_config(cfg)
@@ -159,7 +175,7 @@ def main():
     if args.matmul == "gemm":
         gemm_autograd.keep_memory()
     params = list(model.parameters())
-    opt = ManualAdamW(model.param_groups(args.wd), args.lr, betas=(0.9, 0.95))
+    opt = None if vkstep else ManualAdamW(model.param_groups(args.wd), args.lr, betas=(0.9, 0.95))
 
     train_tok = open_tokens("train")
     val_tok = open_tokens("val")
@@ -200,8 +216,8 @@ def main():
     trainer = None
     if vkstep:
         try:
-            trainer = VkStepTrainer(model, args.wd, args.batch, CTX, betas=opt.betas, eps=opt.eps,
-                                    micro=args.micro)
+            trainer = VkStepTrainer(model, args.wd, args.batch, CTX, betas=(0.9, 0.95), eps=1e-8,
+                                    micro=args.micro, fp16=args.vkstep_fp16)
         except (ValueError, RuntimeError) as exc:
             sys.exit(str(exc))
         if saved_opt is not None:
@@ -241,17 +257,22 @@ def main():
     last_val = None
     t_wall0 = time.perf_counter()
     t_mark = time.perf_counter()
+    loop_rng = np.random.default_rng(args.data_seed)
     model.train()
 
     for step in range(start, total):
-        opt.lr = lr_at(step, total, args.lr)
+        lr = lr_at(step, total, args.lr)
+        if opt is not None:
+            opt.lr = lr
         ids = sampler.indexes(step)
         if step < hash_steps and start == 0:
             index_log.add(ids)
+        step_loops = (int(loop_rng.integers(args.loops_min, args.loops + 1))
+                      if args.loops_min > 0 else None)
         step_aux = torch.zeros(())
         if trainer is not None:
             try:
-                loss_f, gn_f = trainer.train_step(gather(train_tok, ids).numpy(), opt.lr, args.clip)
+                loss_f, gn_f = trainer.train_step(gather(train_tok, ids).numpy(), lr, args.clip)
             except FloatingPointError:
                 emit({"event": "diverged", "step": step + 1})
                 sys.exit(EXIT_DIVERGED)
@@ -261,7 +282,7 @@ def main():
             step_loss = None
             for i in range(accum):
                 b = gather(train_tok, ids[i * args.micro:(i + 1) * args.micro]).to(device)
-                logits = model(b[:, :-1])
+                logits = model(b[:, :-1], n_loops=step_loops) if args.loops_min > 0 else model(b[:, :-1])
                 loss = F.cross_entropy(logits.reshape(-1, cfg.vocab_size),
                                        b[:, 1:].reshape(-1)) / accum
                 ce = loss.detach()
@@ -300,7 +321,7 @@ def main():
                    "loss": round(float(lv.mean()), 4),
                    "loss_last": round(float(lv[-1]), 4),
                    "gnorm": round(float(gv.mean()), 3),
-                   "lr": opt.lr, "tok_s": round(n_tok / dt, 1),
+                   "lr": lr, "tok_s": round(n_tok / dt, 1),
                    "cpu_cores": cores, "sys_cpu_pct": sys_pct,
                    "gpu_pct": gpu_pct, "gpu_mb": gpu_mb, "rss_mb": rss_mb()}
             if cfg.moe_experts:
@@ -320,11 +341,18 @@ def main():
 
         if done % args.val_every == 0 or done == total:
             t0 = time.perf_counter()
-            if trainer is not None:
-                trainer.sync_to(model)
             counts = []
-            vl = last_val = evaluate(model, val_tok, val_ids, device,
-                                     batch=args.eval_batch, ctx=CTX, moe_counts=counts)
+            if trainer is not None:
+                total_loss, count = 0.0, 0
+                for i in range(0, len(val_ids), args.eval_batch):
+                    b = gather(val_tok, val_ids[i:i + args.eval_batch])
+                    nll, n = trainer.eval_nll(b[:, :-1].numpy(), b[:, 1:].numpy())
+                    total_loss += nll
+                    count += n
+                vl = last_val = total_loss / max(1, count)
+            else:
+                vl = last_val = evaluate(model, val_tok, val_ids, device,
+                                         batch=args.eval_batch, ctx=CTX, moe_counts=counts)
             rec = {"event": "val", "step": done, "tokens": done * tokens_per_step,
                    "val_nats": round(vl, 4), "val_bpb": round(bits_per_byte(vl), 4),
                    "val_seconds": round(time.perf_counter() - t0, 1)}
@@ -349,8 +377,17 @@ def main():
     gpu.stop()
     wall_total = time.perf_counter() - t_wall0
     if last_val is None:
-        last_val = evaluate(model, val_tok, val_ids, device,
-                            batch=args.eval_batch, ctx=CTX)
+        if trainer is not None:
+            total_loss, count = 0.0, 0
+            for i in range(0, len(val_ids), args.eval_batch):
+                b = gather(val_tok, val_ids[i:i + args.eval_batch])
+                nll, n = trainer.eval_nll(b[:, :-1].numpy(), b[:, 1:].numpy())
+                total_loss += nll
+                count += n
+            last_val = total_loss / max(1, count)
+        else:
+            last_val = evaluate(model, val_tok, val_ids, device,
+                                batch=args.eval_batch, ctx=CTX)
     final_val = last_val
     save_atomic({"step": total, "config": cfg.dict(), "state_dict": cpu_state(model),
                  "val_nats_subset": final_val}, out / "model.pt")
