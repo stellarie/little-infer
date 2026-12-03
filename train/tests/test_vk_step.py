@@ -804,3 +804,34 @@ def test_given_a_micro_that_does_not_divide_the_batch_on_a_torch_path_then_no_ru
     with pytest.raises(SystemExit, match="multiple of --micro"):
         run_in("--matmul", "torch", "--batch", "4", "--micro", "3")
     assert not (tmp_path / "run").exists()
+
+
+def test_fp16_large_batch_attn_qkv_grads_do_not_underflow(device):
+    """Regression test: at batch=32, seq=512 (m=16,384), FP16 activation grads stay unscaled so
+    attention QKV gradients do not underflow into FP16 subnormals and match FP32 within < 5%."""
+    cfg = M.Config()
+    torch.manual_seed(0)
+    model = M.Decoder(cfg)
+    rng = np.random.default_rng(42)
+    tokens = rng.integers(0, cfg.vocab_size, (32, 513), dtype=np.int32)
+    keys = ("blocks.1.attn.qkv.weight", "blocks.5.attn.qkv.weight")
+
+    t32 = vk_step.VkStepTrainer(model, WD, 32, 512, fp16=False)
+    try:
+        loss32 = t32.step.loss(tokens)
+        g32 = {k: t32.step.grads[k].read(np.float32, int(np.prod(t32.step.shapes[k]))) for k in keys}
+    finally:
+        t32.close()
+
+    t16 = vk_step.VkStepTrainer(model, WD, 32, 512, fp16=True)
+    try:
+        loss16 = t16.step.loss(tokens)
+        g16 = {k: t16.step.grads[k].read(np.float32, int(np.prod(t16.step.shapes[k]))) for k in keys}
+    finally:
+        t16.close()
+
+    assert abs(loss16 - loss32) / abs(loss32) < 1e-2
+    for k in keys:
+        assert np.all(np.isfinite(g16[k])), f"{k} has non-finite FP16 grad"
+        rel = float(np.linalg.norm(g16[k] - g32[k]) / max(np.linalg.norm(g32[k]), 1e-12))
+        assert rel < 0.05, f"{k}: FP16 vs FP32 rel err {rel:.4f} (fp16_norm={np.linalg.norm(g16[k]):.6f}, fp32_norm={np.linalg.norm(g32[k]):.6f})"
