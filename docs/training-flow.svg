@@ -1,0 +1,130 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="470" viewBox="0 0 1180 470" role="img" aria-label="End-to-End Training &amp; Serving Pipeline">
+  <defs>
+    <filter id="shadow" x="-6%" y="-6%" width="112%" height="116%">
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#3d2f4a" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arr-pink" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#e0679a"/>
+    </marker>
+    <marker id="arr-violet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#8b6fd6"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#e8b84a"/>
+    </marker>
+    <marker id="arr-ink" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#6d5c7d"/>
+    </marker>
+    <style>
+      .sans { font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; fill: #3d2f4a; }
+      .muted { font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; fill: #6d5c7d; }
+      .mono { font-family: "Cascadia Code", "Consolas", "SFMono-Regular", Menlo, monospace; fill: #3d2f4a; }
+      .title { font-size: 22px; font-weight: 700; letter-spacing: -0.2px; }
+      .subtitle { font-size: 13px; font-weight: 400; }
+      .sec-label { font-size: 12px; font-weight: 700; letter-spacing: 0.4px; }
+      .card-title { font-size: 14.5px; font-weight: 700; }
+      .card-sub { font-size: 11.8px; font-weight: 400; }
+      .card-code { font-size: 11.2px; font-weight: 500; }
+      .badge-txt { font-size: 10.5px; font-weight: 600; }
+      .edge-lbl { font-size: 10.5px; font-weight: 600; }
+      .legend-txt { font-size: 11.5px; font-weight: 500; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1180" height="470" fill="#fffdfe"/>
+  <rect x="10" y="10" width="1160" height="450" rx="20" fill="#fffdfe" stroke="#efe5f2" stroke-width="1.5"/>
+  <text x="590" y="42" text-anchor="middle" class="sans title">End-to-End Training &amp; Serving Pipeline</text>
+  <text x="590" y="64" text-anchor="middle" class="muted subtitle">From raw datasets to byte-level BPE, uint16 token shards, pretraining, masked SFT, evaluation, and local serving</text>
+  <path d="M 590 112 L 590 92 L 1042 92 L 1042 110" fill="none" stroke="#6d5c7d" stroke-width="1.5" stroke-dasharray="5,4" marker-end="url(#arr-ink)"/>
+  <rect x="681.0" y="82.5" width="270" height="18" rx="9" fill="#fffdfe" stroke="#efe5f2" stroke-width="1"/>
+  <text x="816.0" y="95.2" text-anchor="middle" class="sans edge-lbl" style="fill:#6d5c7d;">skip SFT for base F / T eval or t2 export</text>
+  <rect x="40" y="112" width="196" height="132" rx="16" fill="#f4f0fd" stroke="#8b6fd6" stroke-width="2" filter="url(#shadow)"/>
+  <text x="54" y="138" class="sans card-title" style="font-size:13.8px;">1. Data</text>
+  <rect x="54" y="146" width="76" height="20" rx="10" fill="#e6defa"/>
+  <text x="92.0" y="159.8" text-anchor="middle" class="sans badge-txt" style="fill:#8b6fd6;">ungated HF</text>
+  <text x="54" y="184" class="mono card-code" style="font-size:10.1px;">data/download.py</text>
+  <text x="54" y="200" class="mono card-code" style="font-size:10.1px;">data/wiki_prep.py</text>
+  <text x="54" y="216" class="mono card-code" style="font-size:10.1px;">data/wikien_prep.py</text>
+  <text x="54" y="232" class="sans card-sub" style="font-size:10.9px;">clean &amp; deduplicate</text>
+  <line x1="236" y1="178.0" x2="264" y2="178.0" stroke="#e0679a" stroke-width="2" marker-end="url(#arr-pink)"/>
+  <rect x="266" y="112" width="196" height="132" rx="16" fill="#fdf2f7" stroke="#e0679a" stroke-width="2" filter="url(#shadow)"/>
+  <text x="280" y="138" class="sans card-title" style="font-size:13.8px;">2. Tokenizer &amp; Prep</text>
+  <rect x="280" y="146" width="82" height="20" rx="10" fill="#fae0ec"/>
+  <text x="321.0" y="159.8" text-anchor="middle" class="sans badge-txt" style="fill:#e0679a;">BPE · 8,192</text>
+  <text x="280" y="184" class="mono card-code" style="font-size:10.1px;">tokenizer/train.py</text>
+  <text x="280" y="200" class="mono card-code" style="font-size:10.1px;">build_chat_tokenizer.py</text>
+  <text x="280" y="216" class="mono card-code" style="font-size:10.1px;">data/tokenize_shards.py</text>
+  <text x="280" y="232" class="mono card-code" style="font-size:10.1px;">data/chat_prep.py</text>
+  <line x1="462" y1="178.0" x2="490" y2="178.0" stroke="#e0679a" stroke-width="2" marker-end="url(#arr-pink)"/>
+  <rect x="492" y="112" width="196" height="132" rx="16" fill="#fdf2f7" stroke="#e0679a" stroke-width="2" filter="url(#shadow)"/>
+  <text x="506" y="138" class="sans card-title" style="font-size:13.8px;">3. Pretrain</text>
+  <rect x="506" y="146" width="112" height="20" rx="10" fill="#fae0ec"/>
+  <text x="562.0" y="159.8" text-anchor="middle" class="sans badge-txt" style="fill:#e0679a;">F / T / M / MINI</text>
+  <text x="506" y="184" class="mono card-code" style="font-size:10.1px;">train/train.py</text>
+  <text x="506" y="200" class="mono card-code" style="font-size:10.1px;">gemm · torch · vk · vkstep</text>
+  <text x="506" y="216" class="mono card-code" style="font-size:10.1px;">--vkstep-fp16 · --resume</text>
+  <text x="506" y="232" class="sans card-sub" style="font-size:10.9px;">warmup + const + decay</text>
+  <line x1="688" y1="178.0" x2="716" y2="178.0" stroke="#e0679a" stroke-width="2" marker-end="url(#arr-pink)"/>
+  <rect x="718" y="112" width="196" height="132" rx="16" fill="#fdf2f7" stroke="#e0679a" stroke-width="2" filter="url(#shadow)"/>
+  <text x="732" y="138" class="sans card-title" style="font-size:13.8px;">4. SFT (optional)</text>
+  <rect x="732" y="146" width="82" height="20" rx="10" fill="#fae0ec"/>
+  <text x="773.0" y="159.8" text-anchor="middle" class="sans badge-txt" style="fill:#e0679a;">80 / 20 mix</text>
+  <text x="732" y="184" class="mono card-code" style="font-size:10.1px;">train/sft.py</text>
+  <text x="732" y="200" class="sans card-sub" style="font-size:10.9px;">8,200-row embedding</text>
+  <text x="732" y="216" class="sans card-sub" style="font-size:10.9px;">masked assistant loss</text>
+  <text x="732" y="232" class="sans card-sub" style="font-size:10.9px;">forgetting gate (0.10)</text>
+  <line x1="914" y1="178.0" x2="942" y2="178.0" stroke="#e0679a" stroke-width="2" marker-end="url(#arr-pink)"/>
+  <rect x="944" y="112" width="196" height="132" rx="16" fill="#f4f0fd" stroke="#8b6fd6" stroke-width="2" filter="url(#shadow)"/>
+  <text x="958" y="138" class="sans card-title" style="font-size:13.8px;">5. Eval &amp; Serve</text>
+  <rect x="958" y="146" width="76" height="20" rx="10" fill="#e6defa"/>
+  <text x="996.0" y="159.8" text-anchor="middle" class="sans badge-txt" style="fill:#8b6fd6;">local HTTP</text>
+  <text x="958" y="184" class="mono card-code" style="font-size:10.1px;">eval.py · sft_eval.py</text>
+  <text x="958" y="200" class="mono card-code" style="font-size:10.1px;">train/serve.py (chat.py)</text>
+  <text x="958" y="216" class="mono card-code" style="font-size:10.1px;">train/export_t2.py</text>
+  <text x="958" y="232" class="mono card-code" style="font-size:10.1px;">data/eval_basic.py</text>
+  <rect x="40" y="290" width="196" height="96" rx="16" fill="#fef9ec" stroke="#e8b84a" stroke-width="2" filter="url(#shadow)"/>
+  <text x="54" y="315" class="mono card-title" style="font-size:12.6px;fill:#8f650b;">data/raw/</text>
+  <text x="54" y="336" class="mono card-code" style="font-size:9.9px;">*.parquet / *.jsonl</text>
+  <text x="54" y="352" class="sans card-sub" style="font-size:10.8px;">LittleCurriculum, Wiki,</text>
+  <text x="54" y="368" class="sans card-sub" style="font-size:10.8px;">4 chat datasets</text>
+  <line x1="138.0" y1="246" x2="138.0" y2="288" stroke="#e8b84a" stroke-width="1.8" stroke-dasharray="5,4" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)"/>
+  <rect x="266" y="290" width="196" height="96" rx="16" fill="#fef9ec" stroke="#e8b84a" stroke-width="2" filter="url(#shadow)"/>
+  <text x="280" y="315" class="mono card-title" style="font-size:12.6px;fill:#8f650b;">tokenizer &amp; tokens</text>
+  <text x="280" y="336" class="mono card-code" style="font-size:9.9px;">tokenizer[-chat].json</text>
+  <text x="280" y="352" class="mono card-code" style="font-size:9.9px;">train.bin · val.bin</text>
+  <text x="280" y="368" class="mono card-code" style="font-size:9.9px;">chat/*_ids.bin · *_mask.bin</text>
+  <line x1="364.0" y1="246" x2="364.0" y2="288" stroke="#e8b84a" stroke-width="1.8" stroke-dasharray="5,4" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)"/>
+  <rect x="492" y="290" width="196" height="96" rx="16" fill="#fef9ec" stroke="#e8b84a" stroke-width="2" filter="url(#shadow)"/>
+  <text x="506" y="315" class="mono card-title" style="font-size:12.6px;fill:#8f650b;">runs/&lt;run&gt;/</text>
+  <text x="506" y="336" class="mono card-code" style="font-size:9.9px;">ckpt.pt · model.pt</text>
+  <text x="506" y="352" class="mono card-code" style="font-size:9.9px;">log.jsonl · summary.json</text>
+  <text x="506" y="368" class="mono card-code" style="font-size:9.9px;">data_hash.json</text>
+  <line x1="590.0" y1="246" x2="590.0" y2="288" stroke="#e8b84a" stroke-width="1.8" stroke-dasharray="5,4" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)"/>
+  <rect x="718" y="290" width="196" height="96" rx="16" fill="#fef9ec" stroke="#e8b84a" stroke-width="2" filter="url(#shadow)"/>
+  <text x="732" y="315" class="mono card-title" style="font-size:12.6px;fill:#8f650b;">runs/SFT/</text>
+  <text x="732" y="336" class="mono card-code" style="font-size:9.9px;">ckpt.pt · model.pt</text>
+  <text x="732" y="352" class="sans card-sub" style="font-size:10.8px;">best.pt (with distill)</text>
+  <text x="732" y="368" class="mono card-code" style="font-size:9.9px;">log.jsonl · summary.json</text>
+  <line x1="816.0" y1="246" x2="816.0" y2="288" stroke="#e8b84a" stroke-width="1.8" stroke-dasharray="5,4" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)"/>
+  <rect x="944" y="290" width="196" height="96" rx="16" fill="#fef9ec" stroke="#e8b84a" stroke-width="2" filter="url(#shadow)"/>
+  <text x="958" y="315" class="mono card-title" style="font-size:12.6px;fill:#8f650b;">outputs &amp; API</text>
+  <text x="958" y="336" class="mono card-code" style="font-size:9.9px;">export.npz (packed t2)</text>
+  <text x="958" y="352" class="sans card-sub" style="font-size:10.8px;">nats/tok · bpb · samples</text>
+  <text x="958" y="368" class="mono card-code" style="font-size:9.9px;">127.0.0.1:8092/v1</text>
+  <line x1="1042.0" y1="246" x2="1042.0" y2="288" stroke="#e8b84a" stroke-width="1.8" stroke-dasharray="5,4" marker-end="url(#arr-amber)"/>
+  <path d="M 236 308 C 250 308, 252 226, 264 226" fill="none" stroke="#e8b84a" stroke-width="1.4" stroke-dasharray="4,4" marker-end="url(#arr-amber)"/>
+  <path d="M 462 308 C 476 308, 478 226, 490 226" fill="none" stroke="#e8b84a" stroke-width="1.4" stroke-dasharray="4,4" marker-end="url(#arr-amber)"/>
+  <path d="M 688 308 C 702 308, 704 226, 716 226" fill="none" stroke="#e8b84a" stroke-width="1.4" stroke-dasharray="4,4" marker-end="url(#arr-amber)"/>
+  <path d="M 914 308 C 928 308, 930 226, 942 226" fill="none" stroke="#e8b84a" stroke-width="1.4" stroke-dasharray="4,4" marker-end="url(#arr-amber)"/>
+  <g transform="translate(190, 426)">
+    <rect x="0" y="-9" width="18" height="14" rx="5" fill="#fdf2f7" stroke="#e0679a" stroke-width="1.8"/>
+    <text x="25" y="2" class="muted legend-txt">core training stage</text>
+    <rect x="175" y="-9" width="18" height="14" rx="5" fill="#f4f0fd" stroke="#8b6fd6" stroke-width="1.8"/>
+    <text x="200" y="2" class="muted legend-txt">data / serving stage</text>
+    <rect x="355" y="-9" width="18" height="14" rx="5" fill="#fef9ec" stroke="#e8b84a" stroke-width="1.8"/>
+    <text x="380" y="2" class="muted legend-txt">artifact node</text>
+    <line x1="495" y1="-2" x2="521" y2="-2" stroke="#e0679a" stroke-width="1.8" marker-end="url(#arr-pink)"/>
+    <text x="529" y="2" class="muted legend-txt">stage flow</text>
+    <line x1="630" y1="-2" x2="656" y2="-2" stroke="#e8b84a" stroke-width="1.8" stroke-dasharray="5,4" marker-end="url(#arr-amber)"/>
+    <text x="664" y="2" class="muted legend-txt">artifact read / write</text>
+  </g>
+</svg>

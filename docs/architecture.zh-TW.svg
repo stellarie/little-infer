@@ -1,0 +1,154 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="720" viewBox="0 0 1180 720" role="img" aria-label="little-stack 與 little-infer 架構圖">
+  <defs>
+    <filter id="shadow" x="-6%" y="-6%" width="112%" height="116%">
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#3d2f4a" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arr-pink" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#e0679a"/>
+    </marker>
+    <marker id="arr-violet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#8b6fd6"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#e8b84a"/>
+    </marker>
+    <marker id="arr-ink" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#6d5c7d"/>
+    </marker>
+    <style>
+      .sans { font-family: "Microsoft JhengHei", "PingFang TC", "Noto Sans CJK TC", "Segoe UI", sans-serif; fill: #3d2f4a; }
+      .muted { font-family: "Microsoft JhengHei", "PingFang TC", "Noto Sans CJK TC", "Segoe UI", sans-serif; fill: #6d5c7d; }
+      .mono { font-family: "Cascadia Code", "Consolas", "SFMono-Regular", Menlo, monospace; fill: #3d2f4a; }
+      .title { font-size: 22px; font-weight: 700; letter-spacing: -0.2px; }
+      .subtitle { font-size: 13px; font-weight: 400; }
+      .sec-label { font-size: 12px; font-weight: 700; letter-spacing: 0.4px; }
+      .card-title { font-size: 14.5px; font-weight: 700; }
+      .card-sub { font-size: 11.8px; font-weight: 400; }
+      .card-code { font-size: 11.2px; font-weight: 500; }
+      .badge-txt { font-size: 10.5px; font-weight: 600; }
+      .edge-lbl { font-size: 10.5px; font-weight: 600; }
+      .legend-txt { font-size: 11.5px; font-weight: 500; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1180" height="720" fill="#fffdfe"/>
+  <rect x="10" y="10" width="1160" height="700" rx="20" fill="#fffdfe" stroke="#efe5f2" stroke-width="1.5"/>
+  <text x="590" y="42" text-anchor="middle" class="sans title">little-stack 與 little-infer 架構圖</text>
+  <text x="590" y="64" text-anchor="middle" class="muted subtitle">下游應用程式、Python 訓練與推論核心、原生 C/Vulkan 子模組以及本機產出檔案</text>
+  <text x="72" y="92" class="sans sec-label" style="fill:#8b6fd6;">下游應用程式與進入點（little-stack）</text>
+  <rect x="72" y="102" width="250" height="92" rx="16" fill="#f4f0fd" stroke="#8b6fd6" stroke-width="2" filter="url(#shadow)"/>
+  <text x="87" y="130" class="mono card-title" style="font-size:13.8px;">little-ocr</text>
+  <rect x="243" y="114" width="67" height="20" rx="10" fill="#e6defa"/>
+  <text x="276.5" y="127.8" text-anchor="middle" class="sans badge-txt" style="fill:#8b6fd6;">同層儲存庫</text>
+  <text x="87" y="155" class="sans card-sub" style="font-size:11.6px;">泛中日韓三值 OCR</text>
+  <text x="87" y="177" class="mono card-code" style="font-size:10.4px;fill:#6d5c7d;">little_t2_gemm · little_q8_gemv</text>
+  <rect x="342" y="102" width="250" height="92" rx="16" fill="#f4f0fd" stroke="#8b6fd6" stroke-width="2" filter="url(#shadow)"/>
+  <text x="357" y="130" class="mono card-title" style="font-size:13.8px;">mimi-chess/</text>
+  <rect x="522" y="114" width="58" height="20" rx="10" fill="#e6defa"/>
+  <text x="551.0" y="127.8" text-anchor="middle" class="sans badge-txt" style="fill:#8b6fd6;">子模組</text>
+  <text x="357" y="155" class="sans card-sub" style="font-size:11.6px;">迴圈 Transformer 西洋棋引擎</text>
+  <text x="357" y="177" class="mono card-code" style="font-size:10.4px;fill:#6d5c7d;">透過 Vulkan 後端訓練</text>
+  <rect x="612" y="102" width="250" height="92" rx="16" fill="#f4f0fd" stroke="#8b6fd6" stroke-width="2" filter="url(#shadow)"/>
+  <text x="627" y="130" class="mono card-title" style="font-size:13.8px;">train/serve.py</text>
+  <rect x="773" y="114" width="77" height="20" rx="10" fill="#e6defa"/>
+  <text x="811.5" y="127.8" text-anchor="middle" class="sans badge-txt" style="fill:#8b6fd6;">HTTP 伺服器</text>
+  <text x="627" y="155" class="sans card-sub" style="font-size:11.6px;">OpenAI 相容 API + chat.py</text>
+  <text x="627" y="177" class="mono card-code" style="font-size:10.4px;fill:#6d5c7d;">127.0.0.1:8092/v1</text>
+  <rect x="882" y="102" width="250" height="92" rx="16" fill="#f4f0fd" stroke="#8b6fd6" stroke-width="2" filter="url(#shadow)"/>
+  <text x="897" y="130" class="mono card-title" style="font-size:13.8px;">probe/bench.py</text>
+  <rect x="1062" y="114" width="58" height="20" rx="10" fill="#e6defa"/>
+  <text x="1091.0" y="127.8" text-anchor="middle" class="sans badge-txt" style="fill:#8b6fd6;">效能基準</text>
+  <text x="897" y="155" class="sans card-sub" style="font-size:11.6px;">階段 0 獨立探測器</text>
+  <text x="897" y="177" class="mono card-code" style="font-size:10.4px;fill:#6d5c7d;">CPU 執行緒（1–16）與 ROCm</text>
+  <rect x="72" y="252" width="772" height="202" rx="16" fill="#fdf2f7" stroke="#e0679a" stroke-width="2" filter="url(#shadow)"/>
+  <text x="90" y="278" class="sans sec-label" style="fill:#e0679a;">little-infer — Python 核心（train/）</text>
+  <rect x="90" y="292" width="236" height="70" rx="14" fill="#ffffff" stroke="#e0679a" stroke-width="1.5"/>
+  <text x="103" y="315" class="mono card-title" style="font-size:13.4px;">model.py</text>
+  <text x="103" y="334" class="sans card-sub" style="font-size:10.9px;">Decoder 與 Config（RMSNorm, RoPE）</text>
+  <text x="103" y="351" class="mono card-code" style="font-size:9.8px;fill:#6d5c7d;">GQA · MoE · Looped · MLA · Sparse</text>
+  <rect x="340" y="292" width="236" height="70" rx="14" fill="#ffffff" stroke="#e0679a" stroke-width="1.5"/>
+  <text x="353" y="315" class="mono card-title" style="font-size:13.4px;">train.py</text>
+  <text x="353" y="334" class="sans card-sub" style="font-size:10.9px;">預訓練 CLI（F, T, M, MINI）</text>
+  <text x="353" y="351" class="mono card-code" style="font-size:9.8px;fill:#6d5c7d;">--matmul gemm | torch | vk | vkstep</text>
+  <rect x="590" y="292" width="236" height="70" rx="14" fill="#ffffff" stroke="#e0679a" stroke-width="1.5"/>
+  <text x="603" y="315" class="mono card-title" style="font-size:13.4px;">sft.py</text>
+  <text x="603" y="334" class="sans card-sub" style="font-size:10.9px;">SFT 微調（80/20 混合預訓練）</text>
+  <text x="603" y="351" class="mono card-code" style="font-size:9.8px;fill:#6d5c7d;">遮罩損失 · 遺忘閘道</text>
+  <rect x="90" y="376" width="361" height="64" rx="14" fill="#ffffff" stroke="#e0679a" stroke-width="1.5"/>
+  <text x="103" y="398" class="mono card-title" style="font-size:13.4px;">backend.py</text>
+  <text x="103" y="416" class="sans card-sub" style="font-size:11.0px;">統一推論介面（prefill / step / reset）+ KV 快取</text>
+  <text x="103" y="432" class="mono card-code" style="font-size:10.2px;fill:#6d5c7d;">torch · f32 · q8 · t2 · vk · vk-q8 · vk-t2</text>
+  <rect x="465" y="376" width="361" height="64" rx="14" fill="#ffffff" stroke="#e0679a" stroke-width="1.5"/>
+  <text x="478" y="398" class="mono card-title" style="font-size:13.4px;">vk_step.py</text>
+  <text x="478" y="416" class="sans card-sub" style="font-size:11.0px;">裝置常駐 Vulkan 訓練步與 eval_nll</text>
+  <text x="478" y="432" class="mono card-code" style="font-size:10.2px;fill:#6d5c7d;">TrainStep + DeviceAdamW · --vkstep-fp16</text>
+  <rect x="72" y="508" width="374" height="128" rx="16" fill="#fdf2f7" stroke="#e0679a" stroke-width="2" filter="url(#shadow)"/>
+  <text x="90" y="536" class="mono card-title">gemm/ (little-gemm)</text>
+  <rect x="346" y="520" width="86" height="20" rx="10" fill="#fae0ec"/>
+  <text x="389.0" y="533.8" text-anchor="middle" class="sans badge-txt" style="fill:#e0679a;">CPU · AVX2</text>
+  <text x="90" y="562" class="sans card-sub">C 語言核心 · ctypes + OpenMP</text>
+  <text x="90" y="584" class="mono card-code">f32 · q8 · t2 · 分組 MoE</text>
+  <text x="90" y="606" class="mono card-code" style="fill:#6d5c7d;">AVX2 · FMA · F16C</text>
+  <text x="90" y="624" class="mono card-code" style="font-size:10.4px;fill:#6d5c7d;">liblittle_gemm.so / little_gemm.dll</text>
+  <rect x="470" y="508" width="374" height="128" rx="16" fill="#fdf2f7" stroke="#e0679a" stroke-width="2" filter="url(#shadow)"/>
+  <text x="488" y="536" class="mono card-title">vulkan/ (little-vk)</text>
+  <rect x="718" y="520" width="112" height="20" rx="10" fill="#fae0ec"/>
+  <text x="774.0" y="533.8" text-anchor="middle" class="sans badge-txt" style="fill:#e0679a;">GPU · Vulkan 1.3</text>
+  <text x="488" y="560" class="sans card-sub">C 宿主 + 編譯後 GLSL SPIR-V</text>
+  <text x="488" y="581" class="mono card-code">TrainStep · DeviceAdamW · PK_F16</text>
+  <text x="488" y="600" class="sans card-code" style="fill:#6d5c7d;">GEMM 與 FlashAttention（融合）</text>
+  <text x="488" y="622" class="mono card-code" style="font-size:10.4px;fill:#6d5c7d;">liblittle_vk.so / liblittle_vk.dll</text>
+  <text x="458" y="654" text-anchor="middle" class="sans sec-label" style="fill:#e0679a;">原生 C 與 Vulkan 子模組（.gitmodules）</text>
+  <rect x="886" y="252" width="246" height="384" rx="16" fill="#fef9ec" stroke="#e8b84a" stroke-width="2" filter="url(#shadow)"/>
+  <text x="904" y="278" class="sans sec-label" style="fill:#b88619;">本機產出</text>
+  <rect x="902" y="294" width="214" height="68" rx="14" fill="#ffffff" stroke="#e8b84a" stroke-width="1.5"/>
+  <text x="916" y="316" class="mono card-title" style="font-size:13.0px;">tokenizer.json</text>
+  <text x="916" y="334" class="sans card-sub" style="font-size:10.7px;">位元組級 BPE 詞彙表（8,192 / 8,200）</text>
+  <text x="916" y="350" class="mono card-code" style="font-size:9.8px;fill:#6d5c7d;">+ tokenizer-chat.json</text>
+  <rect x="902" y="376" width="214" height="68" rx="14" fill="#ffffff" stroke="#e8b84a" stroke-width="1.5"/>
+  <text x="916" y="398" class="mono card-title" style="font-size:13.0px;">*.bin</text>
+  <text x="916" y="416" class="sans card-sub" style="font-size:10.7px;">平坦 uint16 詞元分片</text>
+  <text x="916" y="432" class="mono card-code" style="font-size:9.8px;fill:#6d5c7d;">train.bin · val.bin · *_mask.bin</text>
+  <rect x="902" y="458" width="214" height="68" rx="14" fill="#ffffff" stroke="#e8b84a" stroke-width="1.5"/>
+  <text x="916" y="480" class="mono card-title" style="font-size:13.0px;">ckpt.pt</text>
+  <text x="916" y="498" class="sans card-sub" style="font-size:10.7px;">權重與最佳化器狀態</text>
+  <text x="916" y="514" class="mono card-code" style="font-size:9.8px;fill:#6d5c7d;">依相同類型斷點續訓</text>
+  <rect x="902" y="540" width="214" height="68" rx="14" fill="#ffffff" stroke="#e8b84a" stroke-width="1.5"/>
+  <text x="916" y="562" class="mono card-title" style="font-size:13.0px;">model.pt</text>
+  <text x="916" y="580" class="sans card-sub" style="font-size:10.7px;">最終權重與設定</text>
+  <text x="916" y="596" class="mono card-code" style="font-size:9.8px;fill:#6d5c7d;">+ export.npz (t2) · log.jsonl</text>
+  <path d="M 70 148 L 42 148 L 42 572 L 70 572" fill="none" stroke="#8b6fd6" stroke-width="1.8" marker-start="url(#arr-violet)" marker-end="url(#arr-violet)"/>
+  <rect x="17.0" y="350.5" width="50" height="18" rx="9" fill="#fffdfe" stroke="#efe5f2" stroke-width="1"/>
+  <text x="42.0" y="363.2" text-anchor="middle" class="sans edge-lbl" style="fill:#8b6fd6;">t2 / q8</text>
+  <path d="M 467 194 L 467 250" fill="none" stroke="#8b6fd6" stroke-width="1.8" marker-end="url(#arr-violet)"/>
+  <rect x="441.0" y="214.0" width="52" height="18" rx="9" fill="#fffdfe" stroke="#efe5f2" stroke-width="1"/>
+  <text x="467.0" y="226.7" text-anchor="middle" class="sans edge-lbl" style="fill:#8b6fd6;">vkstep</text>
+  <path d="M 737 196 L 737 250" fill="none" stroke="#8b6fd6" stroke-width="1.8" marker-start="url(#arr-violet)" marker-end="url(#arr-violet)"/>
+  <rect x="686.5" y="214.0" width="101" height="18" rx="9" fill="#fffdfe" stroke="#efe5f2" stroke-width="1"/>
+  <text x="737.0" y="226.7" text-anchor="middle" class="sans edge-lbl" style="fill:#8b6fd6;">prefill / step</text>
+  <path d="M 940 194 L 940 223 L 818 223 L 818 250" fill="none" stroke="#8b6fd6" stroke-width="1.5" stroke-dasharray="4,4" marker-end="url(#arr-violet)"/>
+  <path d="M 248 456 L 248 506" fill="none" stroke="#e0679a" stroke-width="1.8" marker-start="url(#arr-pink)" marker-end="url(#arr-pink)"/>
+  <rect x="222.0" y="471.5" width="52" height="18" rx="9" fill="#fffdfe" stroke="#efe5f2" stroke-width="1"/>
+  <text x="248.0" y="484.2" text-anchor="middle" class="sans edge-lbl" style="fill:#e0679a;">ctypes</text>
+  <path d="M 380 456 L 380 478 L 542 478 L 542 506" fill="none" stroke="#e0679a" stroke-width="1.8" marker-start="url(#arr-pink)" marker-end="url(#arr-pink)"/>
+  <rect x="416.5" y="468.5" width="89" height="18" rx="9" fill="#fffdfe" stroke="#efe5f2" stroke-width="1"/>
+  <text x="461.0" y="481.2" text-anchor="middle" class="sans edge-lbl" style="fill:#e0679a;">vk-f32/q8/t2</text>
+  <path d="M 686 456 L 686 506" fill="none" stroke="#e0679a" stroke-width="1.8" marker-start="url(#arr-pink)" marker-end="url(#arr-pink)"/>
+  <rect x="660.0" y="471.5" width="52" height="18" rx="9" fill="#fffdfe" stroke="#efe5f2" stroke-width="1"/>
+  <text x="686.0" y="484.2" text-anchor="middle" class="sans edge-lbl" style="fill:#e0679a;">SPIR-V</text>
+  <path d="M 902 328 L 846 328" fill="none" stroke="#e8b84a" stroke-width="1.8" stroke-dasharray="5,4" marker-end="url(#arr-amber)"/>
+  <path d="M 902 388 L 846 388" fill="none" stroke="#e8b84a" stroke-width="1.8" stroke-dasharray="5,4" marker-end="url(#arr-amber)"/>
+  <path d="M 846 416 L 872 416 L 872 492 L 900 492" fill="none" stroke="#e8b84a" stroke-width="1.8" stroke-dasharray="5,4" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)"/>
+  <path d="M 846 434 L 862 434 L 862 574 L 900 574" fill="none" stroke="#e8b84a" stroke-width="1.8" stroke-dasharray="5,4" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)"/>
+  <g transform="translate(185, 686)">
+    <rect x="0" y="-9" width="18" height="14" rx="5" fill="#fdf2f7" stroke="#e0679a" stroke-width="1.8"/>
+    <text x="25" y="2" class="muted legend-txt">little-infer 與子模組</text>
+    <rect x="195" y="-9" width="18" height="14" rx="5" fill="#f4f0fd" stroke="#8b6fd6" stroke-width="1.8"/>
+    <text x="220" y="2" class="muted legend-txt">應用程式與進入點</text>
+    <rect x="360" y="-9" width="18" height="14" rx="5" fill="#fef9ec" stroke="#e8b84a" stroke-width="1.8"/>
+    <text x="385" y="2" class="muted legend-txt">檔案產出</text>
+    <line x1="502" y1="-2" x2="528" y2="-2" stroke="#e0679a" stroke-width="1.8" marker-start="url(#arr-pink)" marker-end="url(#arr-pink)"/>
+    <text x="536" y="2" class="muted legend-txt">請求 / 回覆</text>
+    <line x1="655" y1="-2" x2="683" y2="-2" stroke="#e8b84a" stroke-width="1.8" stroke-dasharray="5,4" marker-end="url(#arr-amber)"/>
+    <text x="691" y="2" class="muted legend-txt">檔案讀寫</text>
+  </g>
+</svg>
