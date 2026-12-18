@@ -115,6 +115,7 @@ def build_parser():
                     help="DeepSelect top-k causal key blocks per query (0 = dense attention)")
     ap.add_argument("--sparse-block-size", type=int, default=32,
                     help="DeepSelect key block size in tokens")
+    ap.add_argument("--vocab-size", type=int, default=8192)
     return ap
 
 
@@ -133,11 +134,11 @@ def main():
                    sparse_topk_blocks=args.sparse_topk_blocks,
                    sparse_block_size=args.sparse_block_size)
     if args.run == "M":
-        cfg = Config(moe_experts=8, moe_topk=2, moe_ffn=512, moe_aux=0.01, **loop_kw)
+        cfg = Config(vocab_size=args.vocab_size, moe_experts=8, moe_topk=2, moe_ffn=512, moe_aux=0.01, **loop_kw)
     elif args.run == "MINI":
-        cfg = Config(**MINI_CONFIG, **loop_kw)
+        cfg = Config(vocab_size=args.vocab_size, **MINI_CONFIG, **loop_kw)
     else:
-        cfg = Config(ternary=args.run == "T", **loop_kw)
+        cfg = Config(vocab_size=args.vocab_size, ternary=args.run == "T", **loop_kw)
     if vkstep:
         try:
             check_config(cfg)

@@ -440,7 +440,8 @@ def main():
             total_loss, count = 0.0, 0
             for i in range(0, len(val_ids), args.eval_batch):
                 b = gather(val_tokens, val_ids[i:i + args.eval_batch], ctx)
-                nll, n = trainer.eval_nll(b[:, :-1].numpy(), b[:, 1:].numpy())
+                s = trainer.seq
+                nll, n = trainer.eval_nll(b[:, :s].numpy(), b[:, 1:s + 1].numpy())
                 total_loss += nll
                 count += n
             return total_loss / max(1, count)
