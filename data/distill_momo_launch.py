@@ -46,12 +46,10 @@ def _show_command_win32(momo: Path) -> list:
     env = {**os.environ, "CHERE_INVOKING": "1"}
     out = subprocess.run([bash, "-lc", "bash start-momo.sh --show"], cwd=momo, env=env,
                          capture_output=True, text=True, check=True).stdout
-    line = " ".join(out.split())
-    if not line:
+    command = [part.strip('"') for part in shlex.split(out, posix=False) if part.strip('"')]
+    if not command:
         raise SystemExit("start-momo.sh --show printed nothing")
-    # shlex would eat the Windows backslashes.
-    # No printed argument holds a space.
-    return [part.strip('"') for part in line.split(" ") if part.strip('"')]
+    return command
 
 
 def rewrite(args: list, port: int, parallel: int) -> list:
@@ -97,9 +95,16 @@ def main():
         print(" ".join(command))
         return
     args.log.parent.mkdir(parents=True, exist_ok=True)
+    popen_kwargs = {}
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = (
+            subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+        )
+    else:
+        popen_kwargs["start_new_session"] = True
     with open(args.log, "wb") as f:
         proc = subprocess.Popen(command, stdout=f, stderr=subprocess.STDOUT,
-                                start_new_session=True)
+                                **popen_kwargs)
     print(f"started pid {proc.pid}; log {args.log}")
 
 

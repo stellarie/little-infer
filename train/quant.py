@@ -33,6 +33,7 @@ def round_to_f16(s: torch.Tensor) -> torch.Tensor:
     DirectML converts float32 to float16 by truncation, which disagrees with the
     C quantizer. This keeps 11 significant bits with ops DirectML runs exactly.
     """
+    s = s.clamp_max(65504.0)
     e = torch.floor(torch.log2(s)).clamp_min(-14.0)
     ulp = torch.exp2(e - 10.0)
     return torch.round(s / ulp) * ulp

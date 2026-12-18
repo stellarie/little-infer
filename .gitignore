@@ -4,6 +4,8 @@ data/tokens/
 *.parquet
 *.bin
 .venv*/
+.design/
+.kit/
 __pycache__/
 probe/results/raw/
 RESULTS.md

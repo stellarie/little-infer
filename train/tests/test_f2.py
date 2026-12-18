@@ -103,3 +103,19 @@ def test_breaks_sleep_then_restart_the_clock():
 def test_breaks_are_disabled_at_zero():
     b = f2.Breaks(0, 300, clock=lambda: 1e9, sleep=lambda s: pytest.fail("slept"))
     assert not b.due()
+
+
+def test_save_atomic_and_cpu_state_shared_from_common(tmp_path):
+    import common
+    import sft
+    import train as tr
+    assert f2.save_atomic is common.save_atomic
+    assert sft.save_atomic is common.save_atomic
+    assert tr.save_atomic is common.save_atomic
+    assert f2.cpu_state is common.cpu_state
+    assert sft.cpu_state is common.cpu_state
+    assert tr.cpu_state is common.cpu_state
+    path = tmp_path / "ckpt.pt"
+    common.save_atomic({"x": 1}, path)
+    assert path.exists() and not path.with_suffix(".pt.tmp").exists()
+    assert torch.load(path, map_location="cpu") == {"x": 1}

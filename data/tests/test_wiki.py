@@ -3,12 +3,28 @@
 No network and no parquet read: the tests drive the functions on strings, and
 the token writer on the real tokenizer file.
 """
+import importlib.util
+import sys
+import types
+
 import numpy as np
 import pytest
 from tokenizers import Tokenizer
 
-import wiki_prep as w
-from common import TOKENIZER_JSON, VOCAB_SIZE
+_injected_pyarrow = False
+if importlib.util.find_spec("pyarrow") is None:
+    _pa = types.ModuleType("pyarrow")
+    _pa.parquet = types.ModuleType("pyarrow.parquet")
+    sys.modules.setdefault("pyarrow", _pa)
+    sys.modules.setdefault("pyarrow.parquet", _pa.parquet)
+    _injected_pyarrow = True
+
+import wiki_prep as w  # noqa: E402
+from common import TOKENIZER_JSON, VOCAB_SIZE  # noqa: E402
+
+if _injected_pyarrow:
+    sys.modules.pop("pyarrow.parquet", None)
+    sys.modules.pop("pyarrow", None)
 
 
 @pytest.fixture(scope="module")
@@ -102,3 +118,24 @@ def test_article_rows_yield_only_kept_text():
     assert len(kept) == 2
     assert counts["under_50_words"] == 1
     assert counts["markup_lines"] == 1
+
+
+def test_keep_stores_8byte_blake2b_hashes_in_seen():
+    counts = {k: 0 for k in w.COUNTERS}
+    seen = set()
+    article = "word " * 50
+    assert w.keep(article, seen, counts) is True
+    assert seen == {w.text_hash(article)}
+    assert all(isinstance(h, int) for h in seen)
+
+
+def test_dataset_revision_returns_unknown_when_offline(monkeypatch):
+    fake_hub = types.ModuleType("huggingface_hub")
+
+    class OfflineApi:
+        def dataset_info(self, repo):
+            raise OSError("offline")
+
+    fake_hub.HfApi = OfflineApi
+    monkeypatch.setitem(sys.modules, "huggingface_hub", fake_hub)
+    assert w.dataset_revision() == "unknown"

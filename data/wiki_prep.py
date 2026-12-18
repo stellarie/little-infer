@@ -78,6 +78,10 @@ def clean_article(text: str) -> tuple:
     return "\n".join(kept), counts
 
 
+def text_hash(text: str) -> int:
+    return int.from_bytes(hashlib.blake2b(text.encode("utf-8"), digest_size=8).digest(), "big")
+
+
 def keep(cleaned: str, seen: set, counts: dict) -> bool:
     """Apply the word filter and the exact-duplicate filter, counting each drop."""
     words = len(cleaned.split())
@@ -87,10 +91,11 @@ def keep(cleaned: str, seen: set, counts: dict) -> bool:
     if words < MIN_WORDS:
         counts["under_50_words"] += 1
         return False
-    if cleaned in seen:
+    digest = text_hash(cleaned)
+    if digest in seen:
         counts["duplicate"] += 1
         return False
-    seen.add(cleaned)
+    seen.add(digest)
     counts["kept"] += 1
     return True
 
@@ -142,6 +147,15 @@ def write_split(tok: Tokenizer, split: str, seen: set, limit: int = 0) -> dict:
     return counts
 
 
+def dataset_revision(repo: str = REPO) -> str:
+    """Return the Hub commit sha for ``repo``, or ``'unknown'`` when offline."""
+    try:
+        from huggingface_hub import HfApi
+        return HfApi().dataset_info(repo).sha
+    except Exception:
+        return "unknown"
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--download-only", action="store_true")
@@ -154,7 +168,6 @@ def main() -> None:
         print("downloaded", RAW, [p.name for p in data_files("train")], flush=True)
         return
 
-    from huggingface_hub import HfApi
     tok = Tokenizer.from_file(str(TOKENIZER_JSON))
     assert tok.get_vocab_size() == VOCAB_SIZE
     OUT.mkdir(parents=True, exist_ok=True)
@@ -164,7 +177,7 @@ def main() -> None:
     meta = {
         "dataset": REPO,
         "config": "data (cleaned)",
-        "revision": HfApi().dataset_info(REPO).sha,
+        "revision": dataset_revision(REPO),
         "dtype": "uint16",
         "vocab_size": VOCAB_SIZE,
         "special_ids": {"bos": 0, "eos": 1, "pad": 2},

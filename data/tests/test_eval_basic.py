@@ -85,3 +85,6 @@ def test_number_words():
     assert eb.num_words(9) == "nine"
     assert eb.num_words(32) == "thirty-two"
     assert eb.num_words(366) == "three hundred sixty-six"
+    assert eb.num_words(1000) == "one thousand"
+    assert eb.num_words(2024) == "two thousand twenty-four"
+    assert eb.num_words(1_000_000) == "1000000"

@@ -73,6 +73,8 @@ def configure(tiles=None, split_submits=False) -> None:
 
 def close() -> None:
     global _STATE
+    for ent in list(_WEIGHTS.values()):
+        ent[2].buf.close()
     _WEIGHTS.clear()
     if _STATE is not None:
         _STATE.ctx.close()
@@ -116,7 +118,7 @@ def timers() -> dict:
 
 def _drop(key) -> None:
     ent = _WEIGHTS.pop(key, None)
-    if ent is not None:
+    if ent is not None and _STATE is not None:
         ent[2].buf.close()
 
 
@@ -158,9 +160,10 @@ class VkLinear(torch.autograd.Function):
         _check(x, weight)
         t0 = time.perf_counter()
         n, k = weight.shape
-        x2 = x.detach().contiguous().reshape(-1, k).numpy()
+        x_contig = x.detach().contiguous()
+        x2 = x_contig.reshape(-1, k).numpy()
         y = _state().gemm.forward(_device_weight(weight), x2)
-        ctx.save_for_backward(x, weight)
+        ctx.save_for_backward(x_contig, weight)
         ctx.x_shape = tuple(x.shape)
         out = torch.from_numpy(y).reshape(ctx.x_shape[:-1] + (n,))
         _TIMERS["call_s"] += time.perf_counter() - t0
@@ -168,12 +171,16 @@ class VkLinear(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, dy):
+        need_x, need_w = ctx.needs_input_grad
+        if not need_x and not need_w:
+            return None, None
         x, weight = ctx.saved_tensors
         t0 = time.perf_counter()
         n, k = weight.shape
-        x2 = x.detach().contiguous().reshape(-1, k).numpy()
+        x2 = x.detach().reshape(-1, k).numpy()
         dy2 = dy.detach().contiguous().reshape(-1, n).numpy()
-        dx, dw = _state().gemm.backward(_device_weight(weight), x2, dy2)
-        out = torch.from_numpy(dx).reshape(ctx.x_shape), torch.from_numpy(dw)
+        dx_np, dw_np = _state().gemm.backward(_device_weight(weight), x2, dy2)
+        dx = torch.from_numpy(dx_np).reshape(ctx.x_shape) if need_x else None
+        dw = torch.from_numpy(dw_np) if need_w else None
         _TIMERS["call_s"] += time.perf_counter() - t0
-        return out
+        return dx, dw

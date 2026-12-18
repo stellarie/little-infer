@@ -1,5 +1,5 @@
-import pyarrow.parquet as pq
 import pytest
+pq = pytest.importorskip("pyarrow.parquet")
 from tokenizers import Tokenizer
 
 from common import RAW, SPECIALS, TOKENIZER_JSON, VOCAB_SIZE, shard_name

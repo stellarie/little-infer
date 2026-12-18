@@ -17,8 +17,8 @@ def corpus_name() -> str:
 CORPUS = corpus_name()
 TRAIN_DIR = Path(__file__).resolve().parent
 REPO = TRAIN_DIR.parent
-RUNS = TRAIN_DIR / "runs" / CORPUS
-TOKENS = REPO / "data" / "tokens" / CORPUS
+RUNS = Path(os.environ["LITTLE_RUNS_DIR"]) if os.environ.get("LITTLE_RUNS_DIR") else TRAIN_DIR / "runs" / CORPUS
+TOKENS = Path(os.environ["LITTLE_TOKENS_DIR"]) if os.environ.get("LITTLE_TOKENS_DIR") else REPO / "data" / "tokens" / CORPUS
 TOKENIZER_JSON = REPO / "tokenizer" / CORPUS / "tokenizer.json"
 GEMM_PY = REPO / "gemm" / "python"
 
@@ -77,3 +77,14 @@ def bytes_per_token() -> float:
 
 def bits_per_byte(nats_per_token: float) -> float:
     return nats_per_token / math.log(2) / bytes_per_token()
+
+
+def save_atomic(obj, path: Path) -> None:
+    import torch
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    torch.save(obj, tmp)
+    os.replace(tmp, path)
+
+
+def cpu_state(model) -> dict:
+    return {k: v.detach().cpu() for k, v in model.state_dict().items()}

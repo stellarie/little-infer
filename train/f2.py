@@ -32,7 +32,7 @@ import torch.nn.functional as F
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from breaks import Breaks  # noqa: E402
-from common import CTX, RUNS, TOKENS, bits_per_byte  # noqa: E402
+from common import CTX, RUNS, TOKENS, bits_per_byte, cpu_state, save_atomic  # noqa: E402
 from data import chunk_count, gather, open_tokens, val_subset  # noqa: E402
 from engine import evaluate, get_device  # noqa: E402
 from model import Config, Decoder, count_params  # noqa: E402
@@ -120,16 +120,6 @@ def plan(wiki_chunks: int, cur_chunks: int, max_hours: float, tok_s: float, step
             "planned_hours_at_rate": round(total * TOKENS_PER_STEP / tok_s / 3600, 2)}
 
 
-def save_atomic(obj, path: Path) -> None:
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    torch.save(obj, tmp)
-    os.replace(tmp, path)
-
-
-def cpu_state(model) -> dict:
-    return {k: v.detach().cpu() for k, v in model.state_dict().items()}
-
-
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--init", default=str(RUNS / "F" / "model.pt"))
@@ -175,7 +165,7 @@ def main() -> None:
 
     cfg = Config()
     model = Decoder(cfg).to(device)
-    init_step = load_init(model, Path(args.init))
+    params = list(model.parameters())
     opt = ManualAdamW(model.param_groups(args.wd), args.lr, betas=(0.9, 0.95))
 
     cur_val_ids = val_subset(chunk_count(len(cur_va)))
@@ -187,9 +177,12 @@ def main() -> None:
         model.load_state_dict(ck["state_dict"])
         opt.load_state_dict(ck["opt"])
         start = ck["step"]
+        init_step = ck.get("init_step")
         print(f"resumed {ckpt_path} at step {start}", flush=True)
     elif (out / "log.jsonl").exists():
         sys.exit(f"{out}/log.jsonl exists; pass --resume or remove the run dir")
+    else:
+        init_step = load_init(model, Path(args.init))
 
     run_cfg = {"run": "F2", "model": cfg.dict(), "params": count_params(model),
                "init": args.init, "init_step": init_step, "mix": [CUR_STREAMS, WIKI_STREAMS],
@@ -230,10 +223,10 @@ def main() -> None:
             b = gather(tok, ids).to(device)
             logits = model(b[:, :-1])
             loss = F.cross_entropy(logits.reshape(-1, cfg.vocab_size),
-                                   b[:, 1:].reshape(-1)) / len(groups)
+                                   b[:, 1:].reshape(-1)) * (len(ids) / BATCH)
             loss.backward()
             step_loss = loss.detach() if step_loss is None else step_loss + loss.detach()
-        gn = torch.nn.utils.clip_grad_norm_(list(model.parameters()), args.clip)
+        gn = torch.nn.utils.clip_grad_norm_(params, args.clip)
         opt.step()
         losses.append(step_loss)
         gnorms.append(gn.detach())
@@ -258,9 +251,6 @@ def main() -> None:
                   "gpu_pct": gpu_pct, "gpu_mb": gpu_mb, "rss_mb": rss_mb()})
             if not np.isfinite(lv).all() or lv.max() > 20.0:
                 emit({"event": "diverged", "step": done})
-                save_atomic({"step": done, "config": cfg.dict(),
-                             "state_dict": cpu_state(model), "opt": opt.state_dict()},
-                            ckpt_path)
                 sys.exit(3)
             losses, gnorms = [], []
             win.mark()

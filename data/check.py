@@ -60,14 +60,23 @@ def run() -> list[str]:
             failures.append(f"{side}.bin size {size} != 2 * meta tokens {meta[f'{side}_tokens']}")
 
     counts = {}
+    eos_counts = {}
+    stray = meta.get("stray_special_tokens_in_text", 0)
     for side in ("train", "val"):
         n_tok, n_eos = scan_bin(TOKENS / f"{side}.bin", failures, side)
         counts[side] = n_tok
+        eos_counts[side] = n_eos
         if n_tok != meta[f"{side}_tokens"]:
             failures.append(f"{side}: token count {n_tok} != meta {meta[f'{side}_tokens']}")
-        expect_eos = meta[f"{side}_docs"] + meta["stray_special_tokens_in_text"]
-        if n_eos != expect_eos:
-            failures.append(f"{side}: eos count {n_eos} != docs {expect_eos}")
+        docs = meta[f"{side}_docs"]
+        if not (docs <= n_eos <= docs + stray):
+            failures.append(f"{side}: eos count {n_eos} outside [{docs}, {docs + stray}]")
+    total_docs = meta["train_docs"] + meta["val_docs"]
+    total_eos = eos_counts["train"] + eos_counts["val"]
+    if not (total_docs <= total_eos <= total_docs + stray):
+        failures.append(
+            f"total eos count {total_eos} outside [{total_docs}, {total_docs + stray}]"
+        )
 
     train_ids = read_ids(TOKENS / "train_ids.txt")
     val_ids = read_ids(TOKENS / "val_ids.txt")

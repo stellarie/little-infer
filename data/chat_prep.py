@@ -27,7 +27,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "train"))
 
 import numpy as np  # noqa: E402
-import pyarrow.parquet as pq  # noqa: E402
 
 import chatformat as fmt  # noqa: E402
 
@@ -46,6 +45,7 @@ RAW = DATA / "raw" / "chat"
 OUT = _data_common().TOKENS / "chat"
 CTX = 512
 BUDGET = 480
+WRITE_BUFFER_ROWS = 4096
 SEED = 20261021
 DOLLY_VAL_FRAC = 0.02
 
@@ -113,6 +113,7 @@ def iter_messages(name: str, split: str):
                 if in_val == (split == "val"):
                     yield messages
         return
+    import pyarrow.parquet as pq
     for path in files(directory, split):
         pf = pq.ParquetFile(path)
         for batch in pf.iter_batches(batch_size=4096, columns=["messages"]):
@@ -136,8 +137,8 @@ def to_turns(messages):
         msg = msg[:-1]
     turns = []
     for user, assistant in zip(msg[0::2], msg[1::2]):
-        u = (user.get("content") or "").strip()
-        a = (assistant.get("content") or "").strip()
+        u = fmt.message_text(user)
+        a = fmt.message_text(assistant)
         if not u or not a:
             return None, "empty_turn"
         turns.append((u, a))
@@ -150,9 +151,37 @@ def stable_frac(text: str) -> float:
     return int.from_bytes(digest[:8], "big") / 2**64
 
 
-def prep_split(tok, split: str, seen_first_user: set, counts: dict, ids_file, mask_file):
+def fit_conversation(tok, turns, budget: int):
+    """Encode turns once, keeping the longest prefix that fits in ``budget`` tokens."""
+    ids, mask = [], []
+    kept_pairs = 0
+    for user, assistant in turns:
+        if assistant is None:
+            continue
+        u, a = fmt.encode(tok, user), fmt.encode(tok, assistant)
+        cost = len(u) + len(a) + 4
+        if len(ids) + cost > budget:
+            break
+        ids += [fmt.USER_ID, *u, fmt.END_ID, fmt.ASSISTANT_ID, *a, fmt.END_ID]
+        mask += [0] * (len(u) + 3) + [1] * (len(a) + 1)
+        kept_pairs += 1
+    return ids, mask, kept_pairs
+
+
+def prep_split(tok, split: str, seen_first_user: set, counts: dict, ids_file, mask_file,
+               buffer_rows: int = WRITE_BUFFER_ROWS):
     """Filter one split and stream padded rows to the two output files."""
     written = 0
+    ids_buf, mask_buf = [], []
+
+    def flush():
+        if not ids_buf:
+            return
+        ids_file.write(np.asarray(ids_buf, dtype="<u2").tobytes())
+        mask_file.write(np.asarray(mask_buf, dtype="u1").tobytes())
+        ids_buf.clear()
+        mask_buf.clear()
+
     for name in ORDER:
         c = counts.setdefault(name, {k: 0 for k in COUNTERS})
         for messages in iter_messages(name, split):
@@ -162,26 +191,29 @@ def prep_split(tok, split: str, seen_first_user: set, counts: dict, ids_file, ma
                 c[reason] += 1
                 continue
             c["kept_after_convert"] += 1
-            kept, kept_pairs = fmt.fit_turns(tok, turns, BUDGET)
+            conv_ids, conv_mask, kept_pairs = fit_conversation(tok, turns, BUDGET)
             if kept_pairs < len(turns):
                 c["truncated"] += 1
             if kept_pairs == 0:
                 c["first_pair_too_long"] += 1
                 continue
             c["kept_after_token_filter"] += 1
-            first = kept[0][0]
+            first = turns[0][0]
             if first in seen_first_user:
                 c["duplicate_first_user"] += 1
                 continue
             seen_first_user.add(first)
-            ids, mask = fmt.pad(*fmt.conversation(tok, kept), CTX)
-            ids_file.write(np.array(ids, dtype="<u2").tobytes())
-            mask_file.write(np.array(mask, dtype="u1").tobytes())
+            ids, mask = fmt.pad(conv_ids, conv_mask, CTX)
+            ids_buf.append(ids)
+            mask_buf.append(mask)
+            if len(ids_buf) >= buffer_rows:
+                flush()
             c["kept"] += 1
             c["pairs"] += kept_pairs
-            c["template_tokens"] += len(ids)
-            c["assistant_tokens"] += sum(mask)
+            c["template_tokens"] += len(conv_ids)
+            c["assistant_tokens"] += sum(conv_mask)
             written += 1
+    flush()
     return written
 
 

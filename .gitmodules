@@ -4,3 +4,6 @@
 [submodule "gemm"]
 	path = gemm
 	url = https://github.com/stellarie/little-gemm.git
+[submodule "mimi-chess"]
+	path = mimi-chess
+	url = https://github.com/stellarie/mimi-chess.git
