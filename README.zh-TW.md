@@ -4,7 +4,7 @@
 
 **面向 CPU 與 Vulkan 的輕量級語言模型訓練與三值推論工具組~**
 
-[English](README.md) · [简体中文](README.zh-CN.md) · 繁體中文
+[English](README.md) · [简体中文](README.zh-CN.md) · 繁體中文 · [日本語](README.ja.md)
 
 `stellarie/little-infer` (≧∀≦)
 

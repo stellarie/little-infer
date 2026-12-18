@@ -4,7 +4,7 @@
 
 **Small language model training and ternary inference on CPU and Vulkan~**
 
-English · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
+English · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md)
 
 `stellarie/little-infer` (≧∀≦)
 
